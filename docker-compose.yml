@@ -6,11 +6,15 @@ services:
     env_file:
       - .env
     environment:
-      FS25_BASE_URL: ${FS25_BASE_URL:-http://192.168.1.115:8080}
+      FS25_BASE_URL: ${FS25_BASE_URL:?set FS25_BASE_URL in .env}
       FS25_API_CODE: ${FS25_API_CODE:?set FS25_API_CODE in .env}
       FS25_FIELDS_ENRICH: ${FS25_FIELDS_ENRICH:-}
       CACHE_TTL: ${CACHE_TTL:-60s}
       LISTEN_ADDR: ":8080"
+      DASHBOARD_TITLE: ${DASHBOARD_TITLE:-FS25 Dashboard}
+      CURRENCY: ${CURRENCY:-USD}
+      MAP_INSET: ${MAP_INSET:-}
+      MAP_FLIP_Z: ${MAP_FLIP_Z:-}
     restart: unless-stopped
     read_only: true
     tmpfs:
@@ -19,5 +23,5 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
-    # Host networking is an alternative if Docker bridge cannot reach LAN:
+    # Host networking is an alternative if Docker bridge cannot reach the FS host:
     # network_mode: host

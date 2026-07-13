@@ -17,12 +17,14 @@ const state = {
   selectedId: null,
   selectedFarmlandId: null,
   /**
-   * Dedicated-server map.jpg paints the playable overview in the center half
-   * of the 512² image (decorative border around it). World ±mapSize/2 maps
-   * into that square. Image top ≈ −Z (set flipZ true if markers look mirrored).
-   * CSS scales .map-layer by 1/(1−2·mapInset) so the playable region fills
-   * the stage. Markers live in stage space (not inside the scaled layer) so
-   * they stay circular; worldToStagePercent maps world → stage %.
+   * Dedicated-server map.jpg may paint the playable overview inside a
+   * decorative border. World ±mapSize/2 maps into the playable square.
+   * Image top ≈ −Z (MAP_FLIP_Z=true if markers look mirrored). JS sets the
+   * --map-scale CSS var to 1/(1−2·mapInset) so the playable region fills the
+   * stage. Markers live in stage space (not inside the scaled layer) so they
+   * stay circular; worldToStagePercent maps world → stage %.
+   * Both values are server-configurable (MAP_INSET / MAP_FLIP_Z) and arrive
+   * via /api/stats "ui"; these are the defaults until the first refresh.
    */
   flipZ: false,
   /** Fraction of image width/height used as empty border on each side. */
@@ -32,12 +34,45 @@ const state = {
 const mapStages = [...document.querySelectorAll("[data-map-stage]")];
 const mapDetailEl = document.getElementById("map-detail");
 
+/** Server-provided UI config (/api/stats "ui"): branding, currency, map projection. */
+function applyUiConfig(ui) {
+  if (!ui) return;
+  if (typeof ui.mapInset === "number" && ui.mapInset >= 0 && ui.mapInset < 0.5) {
+    state.mapInset = ui.mapInset;
+    // .map-layer zooms the JPEG so the playable region fills the stage.
+    const scale = 1 / (1 - 2 * state.mapInset);
+    document.documentElement.style.setProperty("--map-scale", String(scale));
+  }
+  if (typeof ui.mapFlipZ === "boolean") state.flipZ = ui.mapFlipZ;
+  if (ui.title) {
+    document.title = ui.title === "FS25 Dashboard" ? ui.title : `${ui.title} — FS25 Dashboard`;
+    const mark = document.querySelector(".brand-mark");
+    if (mark) mark.textContent = ui.title;
+  }
+}
+
+// Default projection until /api/stats returns ui config (matches MAP_INSET=0.25).
+document.documentElement.style.setProperty(
+  "--map-scale",
+  String(1 / (1 - 2 * state.mapInset)),
+);
+
 function money(n) {
-  return new Intl.NumberFormat(undefined, {
-    style: "currency",
-    currency: "USD",
-    maximumFractionDigits: 0,
-  }).format(n || 0);
+  const currency = state.stats?.ui?.currency || "USD";
+  try {
+    return new Intl.NumberFormat(undefined, {
+      style: "currency",
+      currency,
+      maximumFractionDigits: 0,
+    }).format(n || 0);
+  } catch {
+    // Invalid CURRENCY env value — fall back rather than break every render.
+    return new Intl.NumberFormat(undefined, {
+      style: "currency",
+      currency: "USD",
+      maximumFractionDigits: 0,
+    }).format(n || 0);
+  }
 }
 
 function pct(n) {
@@ -628,8 +663,8 @@ function refreshMapImages() {
 function stagePointerWorld(stage, clientX, clientY) {
   const img = stage.querySelector(".map-image");
   if (!img) return null;
-  /* Image lives in a scale(2) layer; getBoundingClientRect is the full JPEG
-     in screen space. Visible stage ≈ center half (playable inset). */
+  /* Image lives in a scaled layer (--map-scale); getBoundingClientRect is the
+     full JPEG in screen space. Visible stage = playable region inside mapInset. */
   const rect = img.getBoundingClientRect();
   if (rect.width <= 0 || rect.height <= 0) return null;
   const leftPct = ((clientX - rect.left) / rect.width) * 100;
@@ -1066,6 +1101,7 @@ async function refresh() {
     if (results[0].status === "fulfilled") {
       state.stats = results[0].value;
       state.mods = state.stats.mods || [];
+      applyUiConfig(state.stats.ui);
     }
     if (results[1].status === "fulfilled") state.career = results[1].value;
     if (results[2].status === "fulfilled") {

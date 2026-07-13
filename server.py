@@ -46,6 +46,21 @@ def env(name: str, default: str | None = None) -> str | None:
     return v
 
 
+def parse_bool(raw: str | None) -> bool:
+    return (raw or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def parse_inset(raw: str | None, default: float = 0.25) -> float:
+    """Map-image border fraction per side. Clamped so the playable span stays > 0."""
+    try:
+        value = float((raw or "").strip())
+    except ValueError:
+        return default
+    if not math.isfinite(value):
+        return default
+    return min(max(value, 0.0), 0.45)
+
+
 def parse_ttl(raw: str) -> float:
     raw = raw.strip().lower()
     if raw.endswith("ms"):
@@ -945,11 +960,18 @@ class App:
         cache: Cache,
         web_root: Path,
         fields_enrich_path: Path | None = None,
+        ui: dict[str, Any] | None = None,
     ) -> None:
         self.client = client
         self.cache = cache
         self.web_root = web_root.resolve()
         self.fields_enrich_path = fields_enrich_path
+        self.ui = ui or {}
+
+    def stats_payload(self) -> dict[str, Any]:
+        payload = parse_stats(self.cached("stats", self.client.stats))
+        payload["ui"] = self.ui
+        return payload
 
     def cached(self, key: str, fetch: Callable[[], tuple[bytes, str]]) -> bytes:
         data, _ct = self.cache.get_or_load(key, fetch)
@@ -1058,12 +1080,7 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                     )
                     return
                 if path == "/api/stats":
-                    self._json_bytes(
-                        app.cached_json(
-                            "stats",
-                            lambda: parse_stats(app.cached("stats", app.client.stats)),
-                        )
-                    )
+                    self._json_bytes(app.cached_json("stats", app.stats_payload))
                     return
                 if path == "/api/fields":
                     self._json_bytes(app.cached_json("fields", app.fields_payload))
@@ -1139,7 +1156,11 @@ def main() -> None:
     load_dotenv(here / ".env")
     load_dotenv(Path.cwd() / ".env")
 
-    base = env("FS25_BASE_URL", "http://192.168.1.115:8080")
+    base = env("FS25_BASE_URL")
+    if not base:
+        raise SystemExit(
+            "FS25_BASE_URL is required (your FS25 dedicated server, e.g. http://192.168.1.50:8080)"
+        )
     code = env("FS25_API_CODE")
     if not code:
         raise SystemExit("FS25_API_CODE is required (set it in .env or the environment)")
@@ -1149,6 +1170,14 @@ def main() -> None:
     enrich_raw = env("FS25_FIELDS_ENRICH")
     enrich_path = Path(enrich_raw).expanduser() if enrich_raw else None
 
+    # UI config forwarded to the frontend via /api/stats.
+    ui = {
+        "title": env("DASHBOARD_TITLE", "FS25 Dashboard"),
+        "currency": (env("CURRENCY", "USD") or "USD").upper(),
+        "mapInset": parse_inset(env("MAP_INSET")),
+        "mapFlipZ": parse_bool(env("MAP_FLIP_Z")),
+    }
+
     host, _, port_s = listen.rpartition(":")
     host = host.strip() or "0.0.0.0"
     if host.startswith("["):
@@ -1156,7 +1185,13 @@ def main() -> None:
         host = "0.0.0.0"
     port = int(port_s)
 
-    app = App(FS25Client(base, code), Cache(ttl), web_root, fields_enrich_path=enrich_path)
+    app = App(
+        FS25Client(base, code),
+        Cache(ttl),
+        web_root,
+        fields_enrich_path=enrich_path,
+        ui=ui,
+    )
     httpd = ThreadingHTTPServer((host, port), make_handler(app))
     log.info(
         "listening on %s:%s (proxying %s, cache=%ss, fields_enrich=%s)",

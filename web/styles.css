@@ -179,14 +179,14 @@ h3 { font-size: 1.7rem; color: var(--cream); }
 }
 
 /*
- * Dedicated-server overview JPEG has ~25% decorative border each side.
- * Scale the image+markers layer 2× from center so the playable half fills
- * the stage; overflow:hidden clips the corn border.
+ * Dedicated-server overview JPEG may have a decorative border on each side
+ * (MAP_INSET, default 0.25 → scale 2). JS sets --map-scale to 1/(1−2·inset)
+ * so the playable region fills the stage; overflow:hidden clips the border.
  */
 .map-layer {
   position: absolute;
   inset: 0;
-  transform: scale(2);
+  transform: scale(var(--map-scale, 2));
   transform-origin: center center;
   will-change: transform;
 }
