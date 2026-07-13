@@ -1065,6 +1065,43 @@ def parse_vehicles(data: bytes) -> list[dict[str, Any]]:
     return out
 
 
+def parse_sales(data: bytes) -> list[dict[str, Any]]:
+    root = ET.fromstring(data)
+    out: list[dict[str, Any]] = []
+    for item in root.findall("item"):
+        filename = item.get("xmlFilename") or ""
+        meta = vehicle_meta(filename)
+        is_generated = parse_bool(item.get("isGenerated"))
+        out.append(
+            {
+                "id": f"idx-{len(out)}",
+                "name": meta["name"],
+                "brand": meta["brand"],
+                "kind": meta["kind"],
+                "kindLabel": meta["kindLabel"],
+                "xmlFilename": filename,
+                "price": _f(item.get("price")),
+                "ageDays": _f(item.get("age")),
+                "operatingHours": _f(item.get("operatingTime")) / 3600.0,
+                "wear": _f(item.get("wear")),
+                "damage": _f(item.get("damage")),
+                "timeLeft": int(_f(item.get("timeLeft"))),
+                "isGenerated": is_generated,
+                "saleType": "generated" if is_generated else "player",
+                "saleTypeLabel": "Dealer" if is_generated else "Player sale",
+                "searchText": " ".join(
+                    x
+                    for x in [
+                        meta["searchText"],
+                        "dealer" if is_generated else "player sale",
+                    ]
+                    if x
+                ).lower(),
+            }
+        )
+    return out
+
+
 def parse_economy(data: bytes) -> dict[str, Any]:
     root = ET.fromstring(data)
     fill_types = []
@@ -1128,6 +1165,7 @@ class App:
         cache: Cache,
         web_root: Path,
         fields_enrich_path: Path | None = None,
+        sales_path: Path | None = None,
         ui: dict[str, Any] | None = None,
         submissions: SubmissionsStore | None = None,
     ) -> None:
@@ -1135,6 +1173,7 @@ class App:
         self.cache = cache
         self.web_root = web_root.resolve()
         self.fields_enrich_path = fields_enrich_path
+        self.sales_path = sales_path
         self.ui = ui or {}
         self.submissions = submissions
 
@@ -1187,6 +1226,28 @@ class App:
             source=source,
             path=str(enrich_path),
         )
+
+    def sales_payload(self) -> dict[str, Any]:
+        sales_path = self.sales_path
+        if sales_path is None:
+            return {"items": [], "count": 0, "source": None}
+        try:
+            items = parse_sales(sales_path.read_bytes())
+        except Exception:  # noqa: BLE001
+            log.exception("sales load failed for %s", sales_path)
+            return {"items": [], "count": 0, "source": str(sales_path), "error": "load failed"}
+        present = {item["kind"] for item in items}
+        kinds = [
+            {"id": kid, "label": label}
+            for kid, label in KIND_LABELS.items()
+            if kid in present
+        ]
+        return {
+            "items": items,
+            "count": len(items),
+            "source": str(sales_path),
+            "kinds": kinds,
+        }
 
 
 def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
@@ -1328,6 +1389,9 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                 if path == "/api/vehicles":
                     self._json_bytes(app.cached_json("vehicles", app.vehicles_payload))
                     return
+                if path == "/api/sales":
+                    self._json_bytes(app.cached_json("sales", app.sales_payload))
+                    return
                 if path == "/api/economy":
                     self._json_bytes(
                         app.cached_json(
@@ -1390,6 +1454,8 @@ def main() -> None:
     ttl = parse_ttl(env("CACHE_TTL", "60s") or "60s")
     enrich_raw = env("FS25_FIELDS_ENRICH")
     enrich_path = Path(enrich_raw).expanduser() if enrich_raw else None
+    sales_raw = env("FS25_SALES_FILE")
+    sales_path = Path(sales_raw).expanduser() if sales_raw else None
 
     hints_raw = env("ASSET_HINTS_FILE")
     hints_path = Path(hints_raw).expanduser() if hints_raw else None
@@ -1425,17 +1491,19 @@ def main() -> None:
         Cache(ttl),
         web_root,
         fields_enrich_path=enrich_path,
+        sales_path=sales_path,
         ui=ui,
         submissions=submissions,
     )
     httpd = ThreadingHTTPServer((host, port), make_handler(app))
     log.info(
-        "listening on %s:%s (proxying %s, cache=%ss, fields_enrich=%s, submissions=%s, asset_hints=%s)",
+        "listening on %s:%s (proxying %s, cache=%ss, fields_enrich=%s, sales=%s, submissions=%s, asset_hints=%s)",
         host,
         port,
         base,
         ttl,
         enrich_path or "off",
+        sales_path or "off",
         submissions.path if submissions else "off",
         hints_path or "off",
     )
