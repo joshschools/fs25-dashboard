@@ -628,8 +628,176 @@ def parse_fields(data: bytes) -> dict[str, Any]:
             "unownedAreaHa": round(sum(f["areaHa"] for f in unowned), 2),
             "fieldCount": len(fields),
             "ownedFields": sum(1 for f in fields if f["isOwned"]),
+            "enrichment": None,
         },
     }
+
+
+def _strip_bom(data: bytes) -> bytes:
+    if data.startswith(b"\xef\xbb\xbf"):
+        return data[3:]
+    return data
+
+
+def _crop_token(raw: str | None) -> str | None:
+    value = (raw or "").strip()
+    if not value:
+        return None
+    upper = value.upper()
+    if upper in {"UNKNOWN", "NONE", "FALLOW", "0"}:
+        return None
+    return upper
+
+
+def _enrichment_from_parts(
+    *,
+    crop: str | None,
+    planned: str | None,
+    growth_stage: int,
+    ground_type: str | None,
+    ready: bool | None,
+    weed_state: int | None = None,
+) -> dict[str, Any]:
+    ground = (ground_type or "").strip().upper() or None
+    if ready is None:
+        ready = bool(ground and "HARVEST_READY" in ground)
+    item: dict[str, Any] = {
+        "crop": crop,
+        "cropLabel": humanize_id(crop) if crop else None,
+        "plannedCrop": planned,
+        "plannedCropLabel": humanize_id(planned) if planned else None,
+        "growthStage": growth_stage,
+        "groundType": ground,
+        "groundLabel": humanize_id(ground) if ground else None,
+        "readyToHarvest": bool(ready),
+    }
+    if weed_state is not None:
+        item["weedState"] = weed_state
+    return item
+
+
+def parse_fields_enrichment_xml(data: bytes) -> dict[int, dict[str, Any]]:
+    """Savegame fields.xml — crop/growth snapshot written on autosave."""
+    root = ET.fromstring(_strip_bom(data))
+    out: dict[int, dict[str, Any]] = {}
+    for field in root.findall("field"):
+        fid = _i(field.get("id"))
+        if fid <= 0:
+            continue
+        crop = _crop_token(field.get("fruitType"))
+        planned = _crop_token(field.get("plannedFruit"))
+        out[fid] = _enrichment_from_parts(
+            crop=crop,
+            planned=planned,
+            growth_stage=_i(field.get("growthState")),
+            ground_type=field.get("groundType"),
+            ready=None,
+            weed_state=_i(field.get("weedState")),
+        )
+    return out
+
+
+def parse_fields_enrichment_json(data: bytes) -> dict[int, dict[str, Any]]:
+    """Optional mod export (FarmMonitor-style fields.json or our shape)."""
+    payload = json.loads(_strip_bom(data).decode("utf-8"))
+    rows: list[Any]
+    if isinstance(payload, list):
+        rows = payload
+    elif isinstance(payload, dict):
+        candidates = payload.get("fields")
+        if not isinstance(candidates, list):
+            candidates = payload.get("data")
+        rows = candidates if isinstance(candidates, list) else []
+    else:
+        rows = []
+
+    out: dict[int, dict[str, Any]] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        fid = _i(str(row.get("id") if row.get("id") is not None else row.get("farmlandId") or 0))
+        if fid <= 0:
+            continue
+        crop = _crop_token(
+            str(row.get("crop") or row.get("fruitType") or row.get("fruit") or "")
+        )
+        planned = _crop_token(str(row.get("plannedCrop") or row.get("plannedFruit") or ""))
+        ready_raw = row.get("readyToHarvest", row.get("harvestReady"))
+        ready: bool | None
+        if isinstance(ready_raw, bool):
+            ready = ready_raw
+        elif ready_raw is None:
+            ready = None
+        else:
+            ready = str(ready_raw).strip().lower() in {"1", "true", "yes"}
+        out[fid] = _enrichment_from_parts(
+            crop=crop,
+            planned=planned,
+            growth_stage=_i(str(row.get("growthStage") if row.get("growthStage") is not None else 0)),
+            ground_type=str(row.get("groundType") or "") or None,
+            ready=ready,
+            weed_state=_i(str(row["weedState"])) if row.get("weedState") is not None else None,
+        )
+    return out
+
+
+def load_field_enrichment(path: Path) -> tuple[dict[int, dict[str, Any]], str] | None:
+    """Load optional crop enrichment from a filesystem path. Returns None if unset/missing."""
+    if not path.is_file():
+        return None
+    data = path.read_bytes()
+    suffix = path.suffix.lower()
+    if suffix == ".json":
+        return parse_fields_enrichment_json(data), "json"
+    if suffix in {".xml", ""}:
+        return parse_fields_enrichment_xml(data), "xml"
+    # sniff
+    stripped = _strip_bom(data).lstrip()
+    if stripped.startswith(b"{") or stripped.startswith(b"["):
+        return parse_fields_enrichment_json(data), "json"
+    return parse_fields_enrichment_xml(data), "xml"
+
+
+def merge_field_enrichment(
+    payload: dict[str, Any],
+    enrichment: dict[int, dict[str, Any]] | None,
+    *,
+    source: str | None = None,
+    path: str | None = None,
+) -> dict[str, Any]:
+    """Attach optional crop/growth fields; Phase 1 shape unchanged when enrichment is absent."""
+    summary = dict(payload.get("summary") or {})
+    if not enrichment:
+        summary["enrichment"] = None
+        payload["summary"] = summary
+        return payload
+
+    enriched = 0
+    ready = 0
+    for field in payload.get("fields") or []:
+        hit = enrichment.get(_i(str(field.get("id"))))
+        if not hit:
+            continue
+        field.update(hit)
+        enriched += 1
+        if hit.get("readyToHarvest"):
+            ready += 1
+
+    # Table UI is farmland-centric; copy the same optional keys when ids align.
+    for fl in payload.get("farmlands") or []:
+        hit = enrichment.get(_i(str(fl.get("id"))))
+        if hit:
+            fl.update(hit)
+
+    summary["enrichment"] = {
+        "source": source,
+        "path": path,
+        "fieldCount": len(enrichment),
+        "enrichedFields": enriched,
+        "readyToHarvest": ready,
+    }
+    payload["summary"] = summary
+    return payload
 
 
 def parse_career(data: bytes) -> dict[str, Any]:
@@ -771,10 +939,17 @@ def parse_economy(data: bytes) -> dict[str, Any]:
 
 
 class App:
-    def __init__(self, client: FS25Client, cache: Cache, web_root: Path) -> None:
+    def __init__(
+        self,
+        client: FS25Client,
+        cache: Cache,
+        web_root: Path,
+        fields_enrich_path: Path | None = None,
+    ) -> None:
         self.client = client
         self.cache = cache
         self.web_root = web_root.resolve()
+        self.fields_enrich_path = fields_enrich_path
 
     def cached(self, key: str, fetch: Callable[[], tuple[bytes, str]]) -> bytes:
         data, _ct = self.cache.get_or_load(key, fetch)
@@ -791,11 +966,34 @@ class App:
         body, _ct = self.cache.get_or_load(f"json:{key}", load)
         return body
 
+    def fields_payload(self) -> dict[str, Any]:
+        payload = parse_fields(self.cached("stats", self.client.stats))
+        enrich_path = self.fields_enrich_path
+        if enrich_path is None:
+            return merge_field_enrichment(payload, None)
+        try:
+            loaded = load_field_enrichment(enrich_path)
+        except Exception:  # noqa: BLE001
+            log.exception("fields enrichment failed for %s", enrich_path)
+            return merge_field_enrichment(payload, None)
+        if loaded is None:
+            return merge_field_enrichment(payload, None)
+        enrichment, source = loaded
+        return merge_field_enrichment(
+            payload,
+            enrichment,
+            source=source,
+            path=str(enrich_path),
+        )
+
 
 def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
-        timeout = 15
+        # Keep-alive from cloudflared / browsers idles between polls; a short
+        # socket timeout produces spurious "Request timed out" and can strand
+        # in-flight JSON refreshes so the Fields panel never fills.
+        timeout = None
         server_version = "fs25-dashboard/0.1"
         sys_version = ""
 
@@ -868,12 +1066,7 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                     )
                     return
                 if path == "/api/fields":
-                    self._json_bytes(
-                        app.cached_json(
-                            "fields",
-                            lambda: parse_fields(app.cached("stats", app.client.stats)),
-                        )
-                    )
+                    self._json_bytes(app.cached_json("fields", app.fields_payload))
                     return
                 if path == "/api/career":
                     self._json_bytes(
@@ -953,6 +1146,8 @@ def main() -> None:
     listen = env("LISTEN_ADDR", "0.0.0.0:8080") or "0.0.0.0:8080"
     web_root = Path(env("WEB_ROOT", str(here / "web")) or str(here / "web"))
     ttl = parse_ttl(env("CACHE_TTL", "60s") or "60s")
+    enrich_raw = env("FS25_FIELDS_ENRICH")
+    enrich_path = Path(enrich_raw).expanduser() if enrich_raw else None
 
     host, _, port_s = listen.rpartition(":")
     host = host.strip() or "0.0.0.0"
@@ -961,9 +1156,16 @@ def main() -> None:
         host = "0.0.0.0"
     port = int(port_s)
 
-    app = App(FS25Client(base, code), Cache(ttl), web_root)
+    app = App(FS25Client(base, code), Cache(ttl), web_root, fields_enrich_path=enrich_path)
     httpd = ThreadingHTTPServer((host, port), make_handler(app))
-    log.info("listening on %s:%s (proxying %s, cache=%ss)", host, port, base, ttl)
+    log.info(
+        "listening on %s:%s (proxying %s, cache=%ss, fields_enrich=%s)",
+        host,
+        port,
+        base,
+        ttl,
+        enrich_path or "off",
+    )
     httpd.serve_forever()
 
 

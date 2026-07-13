@@ -125,6 +125,13 @@ Only relevant if crop type / growth stage / harvest readiness are wanted.
 **Do not start this without confirming file access to the dedicated-server
 host** (the machine behind `FS25_BASE_URL`).
 
+**Implemented (2026-07-13):** dedi filesystem access is available via the
+`fs25-data` SMB mount. The dashboard reads optional enrichment from
+`FS25_FIELDS_ENRICH` — typically savegame `fields.xml` (crop / growth /
+ground type, updated on autosave) or a mod-written `fields.json`
+(FarmMonitor-compatible keys). No in-game Lua mod is required for the
+savegame-XML path; a mod exporter remains useful when fresher-than-autosave
+data is needed.
 - Mechanism: GIANTS' Lua sandbox has no HTTP client, so every known exporter
   writes JSON/XML to `modSettings/<ModName>/` on the machine running the game.
   The dashboard must read that file via a mounted volume (if the dedi runs on

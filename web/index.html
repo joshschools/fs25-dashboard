@@ -18,6 +18,7 @@
     </div>
     <nav class="nav" aria-label="Sections">
       <a href="#overview" class="is-active" data-panel="overview">Overview</a>
+      <a href="#fields" data-panel="fields">Fields</a>
       <a href="#vehicles" data-panel="vehicles">Vehicles</a>
       <a href="#economy" data-panel="economy">Crops &amp; prices</a>
       <a href="#mods" data-panel="mods">Mods</a>
@@ -34,7 +35,7 @@
           <dl class="stats" id="overview-stats"></dl>
         </div>
         <figure class="map-wrap">
-          <div class="map-stage" data-map-stage>
+          <div class="map-stage" data-map-stage data-map-source="vehicles">
             <div class="map-layer">
               <img class="map-image" src="/api/map.jpg" alt="Live server map overview" width="512" height="512" />
             </div>
@@ -45,10 +46,75 @@
             <figcaption>Live map · equipment overlay</figcaption>
             <p class="map-coords" data-map-coords>Hover map for world X / Z</p>
           </div>
-          <div class="map-legend" data-map-legend role="group" aria-label="Filter map by type"></div>
-          <aside class="map-detail" id="map-detail" hidden></aside>
+        <div class="map-legend" data-map-legend data-legend-kind="vehicles" role="group" aria-label="Filter map by type"></div>
+        <aside class="map-detail" id="map-detail" hidden></aside>
         </figure>
       </div>
+    </section>
+
+    <section id="fields" class="panel" data-panel-section="fields" hidden>
+      <header class="section-head">
+        <h2>Fields</h2>
+        <p id="fields-lede" class="lede">Land ownership from the live stats feed.</p>
+      </header>
+      <dl class="stats" id="fields-stats"></dl>
+      <figure class="map-wrap map-wrap--fields">
+        <div class="map-stage" data-map-stage data-map-source="farmlands">
+          <div class="map-layer">
+            <img class="map-image" src="/api/map.jpg" alt="Farmland parcels on live map" width="512" height="512" />
+          </div>
+          <div class="map-markers" data-map-markers></div>
+          <div class="map-tooltip" data-map-tooltip hidden></div>
+        </div>
+        <div class="map-meta">
+          <figcaption>Farmland parcels · colored by ownership</figcaption>
+          <p class="map-coords" data-map-coords>Hover map for world X / Z</p>
+        </div>
+        <div class="map-legend" data-map-legend data-legend-kind="farmlands" role="group" aria-label="Filter map by ownership"></div>
+      </figure>
+      <div class="toolbar">
+        <label class="field grow">
+          <span>Search</span>
+          <input id="field-search" type="search" placeholder="Name or field id…" autocomplete="off" />
+        </label>
+        <label class="field">
+          <span>Status</span>
+          <select id="field-status">
+            <option value="all">All</option>
+            <option value="owned">Owned</option>
+            <option value="sale">For sale</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Sort</span>
+          <select id="field-sort">
+            <option value="name">Name</option>
+            <option value="area">Area</option>
+            <option value="price">Price</option>
+            <option value="status">Status</option>
+            <option value="crop">Crop</option>
+            <option value="ready">Ready to harvest</option>
+          </select>
+        </label>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Field</th>
+              <th>Crop</th>
+              <th>Growth</th>
+              <th>Area</th>
+              <th>Status</th>
+              <th>Price</th>
+              <th>Coords</th>
+            </tr>
+          </thead>
+          <tbody id="field-rows"></tbody>
+        </table>
+      </div>
+      <p id="field-empty" class="empty" hidden>No parcels match that filter.</p>
     </section>
 
     <section id="vehicles" class="panel" data-panel-section="vehicles" hidden>
@@ -80,7 +146,7 @@
         </label>
       </div>
       <figure class="map-wrap map-wrap--vehicles">
-        <div class="map-stage" data-map-stage>
+        <div class="map-stage" data-map-stage data-map-source="vehicles">
           <div class="map-layer">
             <img class="map-image" src="/api/map.jpg" alt="Equipment positions on live map" width="512" height="512" />
           </div>
@@ -91,7 +157,7 @@
           <figcaption>Same filters highlight markers below</figcaption>
           <p class="map-coords" data-map-coords>Hover map for world X / Z</p>
         </div>
-        <div class="map-legend" data-map-legend role="group" aria-label="Filter map by type"></div>
+        <div class="map-legend" data-map-legend data-legend-kind="vehicles" role="group" aria-label="Filter map by type"></div>
       </figure>
       <div class="table-wrap">
         <table>
