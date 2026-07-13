@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CornHub — FS25 Dashboard</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Source+Sans+3:wght@400;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="grain" aria-hidden="true"></div>
+  <header class="top">
+    <div class="brand">
+      <p class="brand-mark">CornHub</p>
+      <p class="brand-sub">Farming Simulator 25 · live server</p>
+    </div>
+    <nav class="nav" aria-label="Sections">
+      <a href="#overview" class="is-active" data-panel="overview">Overview</a>
+      <a href="#vehicles" data-panel="vehicles">Vehicles</a>
+      <a href="#economy" data-panel="economy">Crops &amp; prices</a>
+      <a href="#mods" data-panel="mods">Mods</a>
+    </nav>
+    <p class="status" id="refresh-status">Connecting…</p>
+  </header>
+
+  <main>
+    <section id="overview" class="panel is-visible" data-panel-section="overview">
+      <div class="hero-grid">
+        <div class="hero-copy">
+          <h1 id="server-name">—</h1>
+          <p id="server-meta" class="lede">Loading server status…</p>
+          <dl class="stats" id="overview-stats"></dl>
+        </div>
+        <figure class="map-wrap">
+          <img id="map-image" src="/api/map.jpg" alt="Live server map overview" width="512" height="512" />
+          <figcaption>Live map feed</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section id="vehicles" class="panel" data-panel-section="vehicles" hidden>
+      <header class="section-head">
+        <h2>Vehicles</h2>
+        <p id="vehicle-count" class="lede">—</p>
+      </header>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Fill</th>
+              <th>Hours</th>
+              <th>Damage</th>
+              <th>Dirt</th>
+              <th>State</th>
+            </tr>
+          </thead>
+          <tbody id="vehicle-rows"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="economy" class="panel" data-panel-section="economy" hidden>
+      <header class="section-head">
+        <h2>Crops &amp; economy</h2>
+        <p class="lede">Latest sell prices from the savegame economy feed.</p>
+      </header>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Commodity</th>
+              <th>Latest price</th>
+              <th>Stored</th>
+            </tr>
+          </thead>
+          <tbody id="economy-rows"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="mods" class="panel" data-panel-section="mods" hidden>
+      <header class="section-head">
+        <h2>Active mods</h2>
+        <p class="lede">From the dedicated-server stats feed.</p>
+      </header>
+      <ul class="mod-list" id="mod-list"></ul>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <p>API security code stays on the server. Feeds refresh about every minute.</p>
+  </footer>
+  <script src="/app.js" type="module"></script>
+</body>
+</html>

@@ -1,0 +1,15 @@
+services:
+  dashboard:
+    build: .
+    ports:
+      - "8090:8080"
+    env_file:
+      - .env
+    environment:
+      FS25_BASE_URL: ${FS25_BASE_URL:-http://192.168.1.115:8080}
+      FS25_API_CODE: ${FS25_API_CODE:?set FS25_API_CODE in .env}
+      CACHE_TTL: ${CACHE_TTL:-60s}
+      LISTEN_ADDR: ":8080"
+    restart: unless-stopped
+    # Host networking is an alternative if Docker bridge cannot reach LAN:
+    # network_mode: host
