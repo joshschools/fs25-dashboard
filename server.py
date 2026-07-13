@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
+import html
 import json
 import logging
+import math
 import os
 import re
 import threading
@@ -18,6 +20,8 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 log = logging.getLogger("fs25-dashboard")
+
+MAX_UPSTREAM_BYTES = 10 * 1024 * 1024
 
 
 def load_dotenv(path: Path) -> None:
@@ -58,6 +62,8 @@ class Cache:
         self.ttl = ttl
         self._lock = threading.Lock()
         self._items: dict[str, tuple[float, bytes, str]] = {}
+        self._inflight: dict[str, threading.Event] = {}
+        self._inflight_lock = threading.Lock()
 
     def get(self, key: str) -> tuple[bytes, str] | None:
         now = time.monotonic()
@@ -74,6 +80,32 @@ class Cache:
         with self._lock:
             self._items[key] = (time.monotonic() + self.ttl, data, content_type)
 
+    def get_or_load(self, key: str, loader: Callable[[], tuple[bytes, str]]) -> tuple[bytes, str]:
+        """Return cached value, or run loader once (single-flight) on miss."""
+        hit = self.get(key)
+        if hit:
+            return hit
+        with self._inflight_lock:
+            ev = self._inflight.get(key)
+            leader = ev is None
+            if leader:
+                ev = threading.Event()
+                self._inflight[key] = ev
+        if not leader:
+            ev.wait(timeout=60)
+            hit = self.get(key)
+            if hit:
+                return hit
+            return loader()
+        try:
+            data, ct = loader()
+            self.set(key, data, ct)
+            return data, ct
+        finally:
+            with self._inflight_lock:
+                self._inflight.pop(key, None)
+            ev.set()
+
 
 class FS25Client:
     def __init__(self, base_url: str, code: str) -> None:
@@ -87,7 +119,9 @@ class FS25Client:
         req = Request(url, headers={"User-Agent": "fs25-dashboard/0.1"})
         try:
             with urlopen(req, timeout=20) as resp:
-                data = resp.read()
+                data = resp.read(MAX_UPSTREAM_BYTES + 1)
+                if len(data) > MAX_UPSTREAM_BYTES:
+                    raise RuntimeError(f"upstream {path}: response too large")
                 ct = resp.headers.get("Content-Type") or "application/octet-stream"
                 return data, ct
         except HTTPError as e:
@@ -107,15 +141,19 @@ class FS25Client:
 
 def _f(text: str | None) -> float:
     try:
-        return float((text or "").strip())
+        value = float((text or "").strip())
     except ValueError:
         return 0.0
+    return value if math.isfinite(value) else 0.0
 
 
 def _i(text: str | None) -> int:
     try:
-        return int(float((text or "").strip()))
-    except ValueError:
+        value = float((text or "").strip())
+        if not math.isfinite(value):
+            return 0
+        return int(value)
+    except (ValueError, OverflowError):
         return 0
 
 
@@ -204,7 +242,7 @@ _KIND_PATH_RULES: list[tuple[str, tuple[str, ...]]] = [
     ("baler", ("baler", "bigpack", "squarebaler", "roundbaler")),
     ("spreader", ("spreader", "agrispread", "manurespreader", "slurrytank", "slurryspreader")),
     ("harvester", ("harvester", "combine", "colossus")),
-    ("bike", ("/bike", "dirtBike", "exc", "motorcycle")),
+    ("bike", ("/bike", "dirtbike", "motorcycle")),
     ("utility", ("gator", "outlander", "ranger", "canam", "utv", "atv", "quadbike")),
     (
         "trailer",
@@ -259,19 +297,14 @@ _KIND_PATH_RULES: list[tuple[str, tuple[str, ...]]] = [
             "optum",
             "quadtrac",
             "steiger",
-            "t7",
-            "t8",
-            "6r",
-            "7r",
-            "8r",
-            "9r",
-            "4640",
             "roundfender",
             "lizard_mt",
-            "/lizard_mt",
         ),
     ),
 ]
+
+# Short model codes matched only against the file stem (word-ish boundaries).
+_TRACTOR_STEM_CODES = ("t7", "t8", "6r", "7r", "8r", "9r", "4640")
 
 _OBJECT_KIND_RULES: list[tuple[str, tuple[str, ...]]] = [
     ("fertilizer", ("fertilizer",)),
@@ -347,6 +380,13 @@ def _match_kind(haystack: str, rules: list[tuple[str, tuple[str, ...]]]) -> str 
     return None
 
 
+def _stem_has_model_code(stem: str, codes: tuple[str, ...]) -> bool:
+    for code in codes:
+        if re.search(rf"(?<![a-z0-9]){re.escape(code)}(?![0-9])", stem):
+            return True
+    return False
+
+
 # Explicit stems / path fragments for this farm + common FS25 stock (checked first).
 _KIND_STEM_HINTS: dict[str, str] = {
     "puma": "tractor",
@@ -410,6 +450,9 @@ def classify_asset_kind(filename: str, fill_type: str = "") -> str:
 
     if stem in _KIND_STEM_HINTS:
         return _KIND_STEM_HINTS[stem]
+
+    if _stem_has_model_code(stem, _TRACTOR_STEM_CODES):
+        return "tractor"
 
     # Placeable objects / bags
     if is_placeable:
@@ -501,15 +544,16 @@ def parse_stats(data: bytes) -> dict[str, Any]:
     mods = []
     mods_el = root.find("Mods")
     for m in mods_el.findall("Mod") if mods_el is not None else []:
-        title = (m.text or "").strip()
+        title = html.unescape((m.text or "").strip())
         name = m.get("name") or ""
+        author = html.unescape(m.get("author") or "")
         mods.append(
             {
                 "name": name,
-                "author": m.get("author") or "",
+                "author": author,
                 "version": m.get("version") or "",
                 "title": title or humanize_id(name),
-                "searchText": f"{title} {name} {m.get('author') or ''}".lower(),
+                "searchText": f"{title} {name} {author}".lower(),
             }
         )
     day_time = root.get("dayTime")
@@ -569,7 +613,7 @@ def parse_vehicles(data: bytes) -> list[dict[str, Any]]:
         meta = vehicle_meta(filename, fill_type)
         fill_label = humanize_id(fill_type) if fill_type else ""
         item: dict[str, Any] = {
-            "id": v.get("uniqueId") or "",
+            "id": v.get("uniqueId") or f"idx-{len(out)}",
             "name": meta["name"],
             "brand": meta["brand"],
             "kind": meta["kind"],
@@ -615,7 +659,8 @@ def parse_vehicles(data: bytes) -> list[dict[str, Any]]:
 def parse_economy(data: bytes) -> dict[str, Any]:
     root = ET.fromstring(data)
     fill_types = []
-    for ft in root.find("fillTypes").findall("fillType") if root.find("fillTypes") is not None else []:
+    fill_types_el = root.find("fillTypes")
+    for ft in fill_types_el.findall("fillType") if fill_types_el is not None else []:
         name = ft.get("fillType") or ""
         if not name or name == "UNKNOWN":
             continue
@@ -674,17 +719,27 @@ class App:
         self.web_root = web_root.resolve()
 
     def cached(self, key: str, fetch: Callable[[], tuple[bytes, str]]) -> bytes:
-        hit = self.cache.get(key)
-        if hit:
-            return hit[0]
-        data, ct = fetch()
-        self.cache.set(key, data, ct)
+        data, _ct = self.cache.get_or_load(key, fetch)
         return data
+
+    def cached_json(self, key: str, producer: Callable[[], Any]) -> bytes:
+        """Parse once per TTL and cache the serialized JSON response body."""
+
+        def load() -> tuple[bytes, str]:
+            payload = producer()
+            body = json.dumps(payload, indent=2, allow_nan=False).encode("utf-8") + b"\n"
+            return body, "application/json; charset=utf-8"
+
+        body, _ct = self.cache.get_or_load(f"json:{key}", load)
+        return body
 
 
 def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        timeout = 15
+        server_version = "fs25-dashboard/0.1"
+        sys_version = ""
 
         def log_message(self, fmt: str, *args: Any) -> None:
             log.info("%s - %s", self.address_string(), fmt % args)
@@ -693,6 +748,13 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("X-Frame-Options", "SAMEORIGIN")
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'self'; img-src 'self' data:; "
+                "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+                "font-src 'self' https://fonts.gstatic.com; "
+                "object-src 'none'; base-uri 'self'; frame-ancestors 'self'",
+            )
 
         def _send(self, code: int, body: bytes, content_type: str, cache_control: str = "no-store") -> None:
             self.send_response(code)
@@ -701,15 +763,30 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
             self.send_header("Cache-Control", cache_control)
             self._security()
             self.end_headers()
-            self.wfile.write(body)
+            self._headers_sent = True
+            if not getattr(self, "_head_only", False):
+                self.wfile.write(body)
 
         def _json(self, code: int, payload: Any) -> None:
-            body = json.dumps(payload, indent=2).encode("utf-8") + b"\n"
+            body = json.dumps(payload, indent=2, allow_nan=False).encode("utf-8") + b"\n"
             self._send(code, body, "application/json; charset=utf-8")
+
+        def _json_bytes(self, body: bytes) -> None:
+            self._send(200, body, "application/json; charset=utf-8")
 
         def _err(self, err: Exception) -> None:
             log.exception("api error")
-            self._json(502, {"error": str(err)})
+            if getattr(self, "_headers_sent", False):
+                self.close_connection = True
+                return
+            if isinstance(err, RuntimeError):
+                self._json(502, {"error": "upstream request failed"})
+            else:
+                self._json(500, {"error": "internal error"})
+
+        def do_HEAD(self) -> None:  # noqa: N802
+            self._head_only = True
+            self.do_GET()
 
         def do_GET(self) -> None:  # noqa: N802
             path = self.path.split("?", 1)[0]
@@ -725,45 +802,57 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                     )
                     return
                 if path == "/api/stats":
-                    data = app.cached("stats", app.client.stats)
-                    self._json(200, parse_stats(data))
-                    return
-                if path == "/api/career":
-                    data = app.cached("career", lambda: app.client.savegame("careerSavegame"))
-                    self._json(200, parse_career(data))
-                    return
-                if path == "/api/vehicles":
-                    data = app.cached("vehicles", lambda: app.client.savegame("vehicles"))
-                    vehicles = parse_vehicles(data)
-                    present = {v["kind"] for v in vehicles}
-                    kinds = [
-                        {"id": kid, "label": label}
-                        for kid, label in KIND_LABELS.items()
-                        if kid in present
-                    ]
-                    self._json(
-                        200,
-                        {"vehicles": vehicles, "count": len(vehicles), "kinds": kinds},
+                    self._json_bytes(
+                        app.cached_json(
+                            "stats",
+                            lambda: parse_stats(app.client.stats()[0]),
+                        )
                     )
                     return
+                if path == "/api/career":
+                    self._json_bytes(
+                        app.cached_json(
+                            "career",
+                            lambda: parse_career(app.client.savegame("careerSavegame")[0]),
+                        )
+                    )
+                    return
+                if path == "/api/vehicles":
+
+                    def vehicles_payload() -> dict[str, Any]:
+                        vehicles = parse_vehicles(app.client.savegame("vehicles")[0])
+                        present = {v["kind"] for v in vehicles}
+                        kinds = [
+                            {"id": kid, "label": label}
+                            for kid, label in KIND_LABELS.items()
+                            if kid in present
+                        ]
+                        return {"vehicles": vehicles, "count": len(vehicles), "kinds": kinds}
+
+                    self._json_bytes(app.cached_json("vehicles", vehicles_payload))
+                    return
                 if path == "/api/economy":
-                    data = app.cached("economy", lambda: app.client.savegame("economy"))
-                    self._json(200, parse_economy(data))
+                    self._json_bytes(
+                        app.cached_json(
+                            "economy",
+                            lambda: parse_economy(app.client.savegame("economy")[0]),
+                        )
+                    )
                     return
                 if path == "/api/map.jpg":
-                    hit = app.cache.get("map")
-                    if hit:
-                        data, ct = hit
-                    else:
-                        data, ct = app.client.map_jpg()
-                        app.cache.set("map", data, ct)
-                    self._send(200, data, ct, cache_control="public, max-age=30")
+                    data, ct = app.cache.get_or_load("map", app.client.map_jpg)
+                    max_age = max(1, int(app.cache.ttl))
+                    self._send(200, data, ct, cache_control=f"public, max-age={max_age}")
                     return
 
                 # static
                 rel = "index.html" if path in ("/", "") else path.lstrip("/")
                 file_path = (app.web_root / rel).resolve()
-                if not str(file_path).startswith(str(app.web_root)) or not file_path.is_file():
+                try:
+                    in_root = file_path.is_relative_to(app.web_root)
+                except ValueError:
+                    in_root = False
+                if not in_root or not file_path.is_file():
                     self._json(404, {"error": "not found"})
                     return
                 data = file_path.read_bytes()
@@ -777,6 +866,8 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                 }.get(file_path.suffix.lower(), "application/octet-stream")
                 cache = "no-cache" if file_path.suffix.lower() in {".html", ".js", ".css"} else "public, max-age=60"
                 self._send(200, data, ct, cache_control=cache)
+            except (BrokenPipeError, ConnectionResetError):
+                self.close_connection = True
             except Exception as e:  # noqa: BLE001
                 self._err(e)
 
@@ -800,6 +891,7 @@ def main() -> None:
     host, _, port_s = listen.rpartition(":")
     host = host.strip() or "0.0.0.0"
     if host.startswith("["):
+        log.warning("IPv6 LISTEN_ADDR %r is not supported; binding 0.0.0.0 instead", listen)
         host = "0.0.0.0"
     port = int(port_s)
 

@@ -53,7 +53,8 @@ function escapeHtml(s) {
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
 }
 
 function hasPosition(v) {
@@ -158,10 +159,20 @@ function showPanel(name) {
 navLinks.forEach((link) => {
   link.addEventListener("click", (e) => {
     e.preventDefault();
-    showPanel(link.dataset.panel);
-    history.replaceState(null, "", `#${link.dataset.panel}`);
+    const name = link.dataset.panel;
+    const next = `#${name}`;
+    if (location.hash === next) {
+      showPanel(name);
+    } else {
+      location.hash = name;
+    }
   });
 });
+
+function syncPanelFromHash() {
+  const name = (location.hash || "#overview").slice(1);
+  showPanel(["overview", "vehicles", "economy", "mods"].includes(name) ? name : "overview");
+}
 
 function renderOverview() {
   const { stats, career } = state;
@@ -202,8 +213,16 @@ function filteredVehicles() {
     if (sort === "hours") return (b.operatingHours || 0) - (a.operatingHours || 0);
     if (sort === "damage") return (b.damage || 0) - (a.damage || 0);
     if (sort === "brand") return (a.brand || "").localeCompare(b.brand || "") || a.name.localeCompare(b.name);
-    if (sort === "x") return (a.x ?? Infinity) - (b.x ?? Infinity);
-    if (sort === "z") return (a.z ?? Infinity) - (b.z ?? Infinity);
+    if (sort === "x") {
+      const ax = Number.isFinite(a.x) ? a.x : Number.MAX_SAFE_INTEGER;
+      const bx = Number.isFinite(b.x) ? b.x : Number.MAX_SAFE_INTEGER;
+      return ax - bx;
+    }
+    if (sort === "z") {
+      const az = Number.isFinite(a.z) ? a.z : Number.MAX_SAFE_INTEGER;
+      const bz = Number.isFinite(b.z) ? b.z : Number.MAX_SAFE_INTEGER;
+      return az - bz;
+    }
     return a.name.localeCompare(b.name);
   });
   return list;
@@ -262,8 +281,7 @@ function renderMapDetail() {
     </div>
   `;
   mapDetailEl.querySelector("[data-goto-vehicles]")?.addEventListener("click", () => {
-    showPanel("vehicles");
-    history.replaceState(null, "", "#vehicles");
+    location.hash = "vehicles";
     selectVehicle(v.id, { scrollRow: true });
   });
   mapDetailEl.querySelector("[data-clear-selection]")?.addEventListener("click", () => {
@@ -310,15 +328,19 @@ function renderKindControls() {
 
   const select = document.getElementById("vehicle-kind");
   if (select) {
-    const options = [`<option value="all">All</option>`]
-      .concat(
-        kinds.map(
-          (k) =>
-            `<option value="${escapeHtml(k.id)}" ${k.id === active ? "selected" : ""}>${escapeHtml(k.label)}</option>`,
-        ),
-      )
-      .join("");
-    select.innerHTML = options;
+    const kindKey = kinds.map((k) => k.id).join("\0");
+    if (select.dataset.kindKey !== kindKey) {
+      const options = [`<option value="all">All</option>`]
+        .concat(
+          kinds.map(
+            (k) =>
+              `<option value="${escapeHtml(k.id)}" ${k.id === active ? "selected" : ""}>${escapeHtml(k.label)}</option>`,
+          ),
+        )
+        .join("");
+      select.innerHTML = options;
+      select.dataset.kindKey = kindKey;
+    }
     if (![...select.options].some((o) => o.value === active)) {
       select.value = "all";
     } else {
@@ -540,12 +562,17 @@ function renderEconomyControls() {
   const select = document.getElementById("economy-period");
   const periods = state.economy?.periods || [];
   const current = currentPeriodId();
-  select.innerHTML = periods
-    .map(
-      (p) =>
-        `<option value="${escapeHtml(p.id)}" ${p.id === current ? "selected" : ""}>${escapeHtml(p.label)}</option>`,
-    )
-    .join("");
+  const periodKey = periods.map((p) => p.id).join("\0");
+  if (select.dataset.periodKey !== periodKey) {
+    select.innerHTML = periods
+      .map(
+        (p) =>
+          `<option value="${escapeHtml(p.id)}" ${p.id === current ? "selected" : ""}>${escapeHtml(p.label)}</option>`,
+      )
+      .join("");
+    select.dataset.periodKey = periodKey;
+  }
+  select.value = current;
   const label = periods.find((p) => p.id === current)?.label || current;
   document.getElementById("period-hint").textContent =
     `Treating ${label} as “now”. Past periods are earlier in the year; future periods are still ahead.`;
@@ -712,18 +739,28 @@ function bindFilters() {
 async function refresh() {
   statusEl.textContent = "Refreshing…";
   try {
-    const [stats, career, vehicles, economy] = await Promise.all([
+    const results = await Promise.allSettled([
       getJSON("/api/stats"),
       getJSON("/api/career"),
       getJSON("/api/vehicles"),
       getJSON("/api/economy"),
     ]);
-    state.stats = stats;
-    state.career = career;
-    state.vehicles = vehicles.vehicles || [];
-    state.kinds = vehicles.kinds || [];
-    state.economy = economy;
-    state.mods = stats.mods || [];
+    const labels = ["stats", "career", "vehicles", "economy"];
+    const failed = [];
+    results.forEach((r, i) => {
+      if (r.status === "rejected") failed.push(labels[i]);
+    });
+
+    if (results[0].status === "fulfilled") {
+      state.stats = results[0].value;
+      state.mods = state.stats.mods || [];
+    }
+    if (results[1].status === "fulfilled") state.career = results[1].value;
+    if (results[2].status === "fulfilled") {
+      state.vehicles = results[2].value.vehicles || [];
+      state.kinds = results[2].value.kinds || [];
+    }
+    if (results[3].status === "fulfilled") state.economy = results[3].value;
 
     if (state.selectedId && !state.vehicles.some((v) => v.id === state.selectedId)) {
       state.selectedId = null;
@@ -737,7 +774,13 @@ async function refresh() {
     renderEconomy();
     renderMods();
     refreshMapImages();
-    statusEl.textContent = `Updated ${new Date().toLocaleTimeString()}`;
+    if (failed.length === results.length) {
+      statusEl.textContent = `Error: all feeds failed (${failed.join(", ")})`;
+    } else if (failed.length) {
+      statusEl.textContent = `Updated ${new Date().toLocaleTimeString()} · ${failed.join(", ")} failed`;
+    } else {
+      statusEl.textContent = `Updated ${new Date().toLocaleTimeString()}`;
+    }
   } catch (err) {
     statusEl.textContent = `Error: ${err.message}`;
   }
@@ -745,7 +788,7 @@ async function refresh() {
 
 bindFilters();
 bindMapInteractions();
-const initial = (location.hash || "#overview").slice(1);
-showPanel(["overview", "vehicles", "economy", "mods"].includes(initial) ? initial : "overview");
+syncPanelFromHash();
+window.addEventListener("hashchange", syncPanelFromHash);
 refresh();
 setInterval(refresh, 60_000);
