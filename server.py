@@ -574,6 +574,64 @@ def parse_stats(data: bytes) -> dict[str, Any]:
     }
 
 
+def parse_fields(data: bytes) -> dict[str, Any]:
+    """Farmlands + Fields from dedicated-server-stats.xml (ownership/area only)."""
+    root = ET.fromstring(data)
+
+    farmlands: list[dict[str, Any]] = []
+    by_id: dict[int, dict[str, Any]] = {}
+    farmlands_el = root.find("Farmlands")
+    for fl in farmlands_el.findall("Farmland") if farmlands_el is not None else []:
+        fid = _i(fl.get("id"))
+        owner = _i(fl.get("owner"))
+        area_ha = round(_f(fl.get("area")), 2)
+        price = round(_f(fl.get("price")))
+        name = fl.get("name") or str(fid)
+        item: dict[str, Any] = {
+            "id": fid,
+            "name": name,
+            "owner": owner,
+            "isOwned": owner != 0,
+            "areaHa": area_ha,
+            "price": price,
+            "x": round(_f(fl.get("x"))),
+            "z": round(_f(fl.get("z"))),
+        }
+        farmlands.append(item)
+        by_id[fid] = item
+
+    fields: list[dict[str, Any]] = []
+    fields_el = root.find("Fields")
+    for field in fields_el.findall("Field") if fields_el is not None else []:
+        fid = _i(field.get("id"))
+        item = {
+            "id": fid,
+            "x": round(_f(field.get("x"))),
+            "z": round(_f(field.get("z"))),
+            "isOwned": (field.get("isOwned") or "").lower() == "true",
+        }
+        match = by_id.get(fid)
+        if match is not None:
+            item["areaHa"] = match["areaHa"]
+        fields.append(item)
+
+    owned = [f for f in farmlands if f["isOwned"]]
+    unowned = [f for f in farmlands if not f["isOwned"]]
+    return {
+        "farmlands": farmlands,
+        "fields": fields,
+        "summary": {
+            "farmlandCount": len(farmlands),
+            "ownedFarmlands": len(owned),
+            "ownedAreaHa": round(sum(f["areaHa"] for f in owned), 2),
+            "ownedValue": round(sum(f["price"] for f in owned)),
+            "unownedAreaHa": round(sum(f["areaHa"] for f in unowned), 2),
+            "fieldCount": len(fields),
+            "ownedFields": sum(1 for f in fields if f["isOwned"]),
+        },
+    }
+
+
 def parse_career(data: bytes) -> dict[str, Any]:
     root = ET.fromstring(data)
     settings = root.find("settings")
@@ -805,7 +863,15 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                     self._json_bytes(
                         app.cached_json(
                             "stats",
-                            lambda: parse_stats(app.client.stats()[0]),
+                            lambda: parse_stats(app.cached("stats", app.client.stats)),
+                        )
+                    )
+                    return
+                if path == "/api/fields":
+                    self._json_bytes(
+                        app.cached_json(
+                            "fields",
+                            lambda: parse_fields(app.cached("stats", app.client.stats)),
                         )
                     )
                     return

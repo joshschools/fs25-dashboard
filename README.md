@@ -64,6 +64,7 @@ The container must be able to reach the FS host on the LAN (`192.168.1.x`). If b
 |------|-------------|
 | `GET /api/health` | liveness |
 | `GET /api/stats` | `/feed/dedicated-server-stats.xml` |
+| `GET /api/fields` | same stats feed — `Farmlands` + `Fields` (ownership, area, price) |
 | `GET /api/career` | savegame `careerSavegame` |
 | `GET /api/vehicles` | savegame `vehicles` |
 | `GET /api/economy` | savegame `economy` |
