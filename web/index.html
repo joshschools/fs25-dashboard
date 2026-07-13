@@ -34,8 +34,19 @@
           <dl class="stats" id="overview-stats"></dl>
         </div>
         <figure class="map-wrap">
-          <img id="map-image" src="/api/map.jpg" alt="Live server map overview" width="512" height="512" />
-          <figcaption>Live map feed</figcaption>
+          <div class="map-stage" data-map-stage>
+            <div class="map-layer">
+              <img class="map-image" src="/api/map.jpg" alt="Live server map overview" width="512" height="512" />
+            </div>
+            <div class="map-markers" data-map-markers></div>
+            <div class="map-tooltip" data-map-tooltip hidden></div>
+          </div>
+          <div class="map-meta">
+            <figcaption>Live map · equipment overlay</figcaption>
+            <p class="map-coords" data-map-coords>Hover map for world X / Z</p>
+          </div>
+          <div class="map-legend" data-map-legend role="group" aria-label="Filter map by type"></div>
+          <aside class="map-detail" id="map-detail" hidden></aside>
         </figure>
       </div>
     </section>
@@ -45,40 +56,101 @@
         <h2>Vehicles</h2>
         <p id="vehicle-count" class="lede">—</p>
       </header>
+      <div class="toolbar">
+        <label class="field grow">
+          <span>Search</span>
+          <input id="vehicle-search" type="search" placeholder="Name, brand, fill, mod…" autocomplete="off" />
+        </label>
+        <label class="field">
+          <span>Type</span>
+          <select id="vehicle-kind">
+            <option value="all">All</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Sort</span>
+          <select id="vehicle-sort">
+            <option value="name">Name</option>
+            <option value="hours">Hours</option>
+            <option value="damage">Damage</option>
+            <option value="brand">Brand</option>
+            <option value="x">Map X</option>
+            <option value="z">Map Z</option>
+          </select>
+        </label>
+      </div>
+      <figure class="map-wrap map-wrap--vehicles">
+        <div class="map-stage" data-map-stage>
+          <div class="map-layer">
+            <img class="map-image" src="/api/map.jpg" alt="Equipment positions on live map" width="512" height="512" />
+          </div>
+          <div class="map-markers" data-map-markers></div>
+          <div class="map-tooltip" data-map-tooltip hidden></div>
+        </div>
+        <div class="map-meta">
+          <figcaption>Same filters highlight markers below</figcaption>
+          <p class="map-coords" data-map-coords>Hover map for world X / Z</p>
+        </div>
+        <div class="map-legend" data-map-legend role="group" aria-label="Filter map by type"></div>
+      </figure>
       <div class="table-wrap">
         <table>
           <thead>
             <tr>
               <th>Name</th>
+              <th>Brand</th>
               <th>Fill</th>
               <th>Hours</th>
-              <th>Damage</th>
-              <th>Dirt</th>
+              <th>Wear</th>
+              <th>Coords</th>
               <th>State</th>
             </tr>
           </thead>
           <tbody id="vehicle-rows"></tbody>
         </table>
       </div>
+      <p id="vehicle-empty" class="empty" hidden>No vehicles match that filter.</p>
     </section>
 
     <section id="economy" class="panel" data-panel-section="economy" hidden>
       <header class="section-head">
-        <h2>Crops &amp; economy</h2>
-        <p class="lede">Latest sell prices from the savegame economy feed.</p>
+        <h2>Crops &amp; prices</h2>
+        <p class="lede" id="economy-note">Seasonal sell prices across the year.</p>
       </header>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Commodity</th>
-              <th>Latest price</th>
-              <th>Stored</th>
-            </tr>
-          </thead>
-          <tbody id="economy-rows"></tbody>
-        </table>
+      <div class="toolbar">
+        <label class="field grow">
+          <span>Search</span>
+          <input id="economy-search" type="search" placeholder="Wheat, barley, milk…" autocomplete="off" />
+        </label>
+        <label class="field">
+          <span>Show</span>
+          <select id="economy-filter">
+            <option value="all">All commodities</option>
+            <option value="stocked">In storage</option>
+            <option value="rising">Rising next period</option>
+            <option value="falling">Falling next period</option>
+            <option value="peak-soon">Peak still ahead</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Current period</span>
+          <select id="economy-period"></select>
+        </label>
+        <label class="field">
+          <span>Sort</span>
+          <select id="economy-sort">
+            <option value="name">Name</option>
+            <option value="now">Current price</option>
+            <option value="next">Next price</option>
+            <option value="best">Best price</option>
+            <option value="stock">Storage</option>
+            <option value="delta">Change vs now</option>
+          </select>
+        </label>
       </div>
+      <p class="hint" id="period-hint"></p>
+      <div id="economy-list" class="crop-list"></div>
+      <p id="economy-empty" class="empty" hidden>No crops match that filter.</p>
     </section>
 
     <section id="mods" class="panel" data-panel-section="mods" hidden>
@@ -86,7 +158,14 @@
         <h2>Active mods</h2>
         <p class="lede">From the dedicated-server stats feed.</p>
       </header>
+      <div class="toolbar">
+        <label class="field grow">
+          <span>Search</span>
+          <input id="mod-search" type="search" placeholder="Mod name or author…" autocomplete="off" />
+        </label>
+      </div>
       <ul class="mod-list" id="mod-list"></ul>
+      <p id="mod-empty" class="empty" hidden>No mods match that search.</p>
     </section>
   </main>
 

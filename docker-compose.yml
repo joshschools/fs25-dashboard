@@ -11,5 +11,12 @@ services:
       CACHE_TTL: ${CACHE_TTL:-60s}
       LISTEN_ADDR: ":8080"
     restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     # Host networking is an alternative if Docker bridge cannot reach LAN:
     # network_mode: host

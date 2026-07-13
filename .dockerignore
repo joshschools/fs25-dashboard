@@ -1,0 +1,12 @@
+.env
+.env.*
+.git
+.gitignore
+__pycache__
+*.pyc
+.DS_Store
+.idea
+.vscode
+*.log
+README.md
+LICENSE
