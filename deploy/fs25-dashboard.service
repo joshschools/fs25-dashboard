@@ -1,0 +1,18 @@
+[Unit]
+Description=FS25 CornHub dashboard (local proxy)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Projects/fs25-dashboard
+EnvironmentFile=%h/Projects/fs25-dashboard/.env
+# Bind localhost-only so only cloudflared (same host) can reach the proxy.
+Environment=LISTEN_ADDR=127.0.0.1:8080
+ExecStart=/usr/bin/python3 %h/Projects/fs25-dashboard/server.py
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

@@ -25,6 +25,9 @@ Browser  →  fs25-dashboard (:8090)  →  FS dedicated server Web API (:8080)
                  └─ caches feeds (~60s)
 ```
 
+Public HTTPS (recommended): Cloudflare Tunnel → localhost dashboard only.
+See [DEPLOY.md](DEPLOY.md) for `https://fs25.schools.ltd` setup. Do **not** expose the raw Web API or `FS25_API_CODE`.
+
 Env vars (see `.env.example`):
 
 - `FS25_BASE_URL` — e.g. `http://192.168.1.115:8080`

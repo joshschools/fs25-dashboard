@@ -1,0 +1,20 @@
+# Locally-managed Cloudflare Tunnel config (copy to ~/.cloudflared/config.yml).
+# Do NOT commit real credentials JSON or TUNNEL_TOKEN.
+#
+# Setup:
+#   cloudflared tunnel login
+#   cloudflared tunnel create fs25-dashboard
+#   cloudflared tunnel route dns fs25-dashboard fs25.schools.ltd
+#   # then fill tunnel UUID + credentials-file path below
+#   cloudflared tunnel run fs25-dashboard
+
+tunnel: REPLACE_WITH_TUNNEL_UUID
+credentials-file: /home/REPLACE_USER/.cloudflared/REPLACE_WITH_TUNNEL_UUID.json
+
+ingress:
+  - hostname: fs25.schools.ltd
+    service: http://127.0.0.1:8080
+    originRequest:
+      noHappyEyeballs: true
+      connectTimeout: 10s
+  - service: http_status:404
