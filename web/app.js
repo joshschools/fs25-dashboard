@@ -9,9 +9,13 @@ const state = {
   career: null,
   vehicles: [],
   kinds: [],
+  farmlands: [],
+  fields: [],
+  fieldsSummary: null,
   economy: null,
   mods: [],
   selectedId: null,
+  selectedFarmlandId: null,
   /**
    * Dedicated-server map.jpg paints the playable overview in the center half
    * of the 512² image (decorative border around it). World ±mapSize/2 maps
@@ -171,7 +175,9 @@ navLinks.forEach((link) => {
 
 function syncPanelFromHash() {
   const name = (location.hash || "#overview").slice(1);
-  showPanel(["overview", "vehicles", "economy", "mods"].includes(name) ? name : "overview");
+  showPanel(
+    ["overview", "fields", "vehicles", "economy", "mods"].includes(name) ? name : "overview",
+  );
 }
 
 function renderOverview() {
@@ -226,6 +232,140 @@ function filteredVehicles() {
     return a.name.localeCompare(b.name);
   });
   return list;
+}
+
+function currentOwnershipFilter() {
+  return document.getElementById("field-status")?.value || "all";
+}
+
+function setOwnershipFilter(status, { syncSelect = true } = {}) {
+  const next = status || "all";
+  if (syncSelect) {
+    const select = document.getElementById("field-status");
+    if (select) select.value = next;
+  }
+  renderFieldLegend();
+  renderFields();
+  renderMapMarkers();
+}
+
+function farmlandWithField() {
+  const fieldIds = new Set((state.fields || []).map((f) => f.id));
+  return (state.farmlands || []).map((fl) => ({
+    ...fl,
+    fieldId: fieldIds.has(fl.id) ? fl.id : null,
+    searchText: `${fl.name || ""} ${fl.id} ${fl.fieldId ?? ""} ${fl.isOwned ? "owned" : "sale for sale"}`.toLowerCase(),
+  }));
+}
+
+function filteredFarmlands() {
+  const q = document.getElementById("field-search")?.value.trim().toLowerCase() || "";
+  const status = currentOwnershipFilter();
+  const sort = document.getElementById("field-sort")?.value || "name";
+  let list = farmlandWithField();
+  if (status === "owned") list = list.filter((f) => f.isOwned);
+  if (status === "sale") list = list.filter((f) => !f.isOwned);
+  if (q) list = list.filter((f) => f.searchText.includes(q));
+  list.sort((a, b) => {
+    if (sort === "area") return (b.areaHa || 0) - (a.areaHa || 0);
+    if (sort === "price") return (b.price || 0) - (a.price || 0);
+    if (sort === "status") {
+      return Number(b.isOwned) - Number(a.isOwned) || String(a.name).localeCompare(String(b.name));
+    }
+    return String(a.name).localeCompare(String(b.name), undefined, { numeric: true });
+  });
+  return list;
+}
+
+function selectFarmland(id, { scrollRow = false } = {}) {
+  state.selectedFarmlandId = id == null ? null : Number(id);
+  renderMapMarkers();
+  renderFields();
+  if (scrollRow && id != null) {
+    const row = document.querySelector(`#field-rows tr[data-id="${CSS.escape(String(id))}"]`);
+    row?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }
+}
+
+function fieldMarkerSize(areaHa, maxArea) {
+  const min = 8;
+  const max = 22;
+  if (!(maxArea > 0) || !(areaHa > 0)) return 10;
+  const t = Math.sqrt(areaHa / maxArea);
+  return Math.round(min + Math.min(1, t) * (max - min));
+}
+
+function farmlandTitle(fl) {
+  const area = Number.isFinite(fl.areaHa) ? `${fl.areaHa.toFixed(2)} ha` : "—";
+  const status = fl.isOwned ? `Farm ${fl.owner}` : money(fl.price);
+  return `Parcel ${fl.name} · ${area} · ${status}`;
+}
+
+function renderFieldsSummary() {
+  const s = state.fieldsSummary;
+  const root = document.getElementById("fields-stats");
+  const lede = document.getElementById("fields-lede");
+  if (!root || !s) return;
+  lede.textContent =
+    "Ownership and area from the live stats feed — crop type and growth need a server-side mod.";
+  const rows = [
+    ["Owned land", `${s.ownedFarmlands} / ${s.farmlandCount}`],
+    ["Owned area", `${Number(s.ownedAreaHa || 0).toFixed(2)} ha`],
+    ["Owned value", money(s.ownedValue)],
+    ["Still for sale", `${Number(s.unownedAreaHa || 0).toFixed(2)} ha`],
+  ];
+  root.innerHTML = rows
+    .map(([k, v]) => `<div><dt>${k}</dt><dd>${escapeHtml(String(v))}</dd></div>`)
+    .join("");
+}
+
+function renderFieldLegend() {
+  const filterNow = currentOwnershipFilter();
+  for (const legend of document.querySelectorAll('[data-map-legend][data-legend-kind="farmlands"]')) {
+    const chips = [
+      { id: "owned", label: "Owned" },
+      { id: "sale", label: "For sale" },
+    ]
+      .map((k) => {
+        const on = filterNow === k.id ? " is-active" : "";
+        return `<button type="button" class="map-legend-btn${on}" data-ownership="${escapeHtml(k.id)}"
+          aria-pressed="${filterNow === k.id ? "true" : "false"}">${escapeHtml(k.label)}</button>`;
+      })
+      .join("");
+    const hint =
+      filterNow === "all"
+        ? `<p class="map-legend-hint">Click ownership to filter the map and table</p>`
+        : `<p class="map-legend-hint">Filtering · <button type="button" class="map-legend-btn is-active" data-ownership="all" aria-pressed="true">Show all</button></p>`;
+    legend.innerHTML = chips + hint;
+  }
+}
+
+function renderFields() {
+  const list = filteredFarmlands();
+  const tbody = document.getElementById("field-rows");
+  const empty = document.getElementById("field-empty");
+  if (!tbody || !empty) return;
+  empty.hidden = list.length > 0;
+  tbody.innerHTML = list
+    .map((fl) => {
+      const selected = fl.id === state.selectedFarmlandId ? " is-selected" : "";
+      const status = fl.isOwned
+        ? `<span class="status-pill is-owned">Owned · farm ${escapeHtml(String(fl.owner))}</span>`
+        : `<span class="status-pill">For sale</span>`;
+      const priceCell = fl.isOwned ? "—" : money(fl.price);
+      const coords = hasPosition(fl)
+        ? `<span class="coord-cell">${fmtCoord(fl.x)}, ${fmtCoord(fl.z)}</span>`
+        : `<span class="coord-cell missing">—</span>`;
+      return `<tr class="${selected.trim()}" data-id="${escapeHtml(String(fl.id))}" tabindex="0">
+        <td><strong>${escapeHtml(String(fl.name))}</strong></td>
+        <td>${fl.fieldId != null ? escapeHtml(String(fl.fieldId)) : "—"}</td>
+        <td>${Number.isFinite(fl.areaHa) ? `${fl.areaHa.toFixed(2)} ha` : "—"}</td>
+        <td>${status}</td>
+        <td>${priceCell}</td>
+        <td>${coords}</td>
+      </tr>`;
+    })
+    .join("");
 }
 
 function selectVehicle(id, { scrollRow = false } = {}) {
@@ -295,16 +435,40 @@ function markerTitle(v) {
 }
 
 function renderMapMarkers() {
-  const matched = new Set(filteredVehicles().map((v) => v.id));
-  const positioned = state.vehicles.filter(hasPosition);
+  const matchedVehicles = new Set(filteredVehicles().map((v) => v.id));
+  const positionedVehicles = state.vehicles.filter(hasPosition);
+  const matchedFarmlands = new Set(filteredFarmlands().map((f) => f.id));
+  const positionedFarmlands = state.farmlands.filter(hasPosition);
+  const maxArea = Math.max(0, ...positionedFarmlands.map((f) => f.areaHa || 0));
 
   for (const stage of mapStages) {
     const layer = stage.querySelector("[data-map-markers]");
     if (!layer) continue;
-    layer.innerHTML = positioned
+    const source = stage.dataset.mapSource || "vehicles";
+
+    if (source === "farmlands") {
+      layer.innerHTML = positionedFarmlands
+        .map((fl) => {
+          const { left, top } = worldToStagePercent(fl.x, fl.z);
+          const ownership = fl.isOwned ? "owned" : "sale";
+          const dimmed = matchedFarmlands.has(fl.id) ? "" : " is-dimmed";
+          const selected = fl.id === state.selectedFarmlandId ? " is-selected" : "";
+          const size = fieldMarkerSize(fl.areaHa, maxArea);
+          return `<button type="button" class="map-marker is-field${dimmed}${selected}"
+            data-id="${escapeHtml(String(fl.id))}"
+            data-ownership="${ownership}"
+            style="left:${left.toFixed(3)}%;top:${top.toFixed(3)}%;--marker-size:${size}px"
+            title="${escapeHtml(farmlandTitle(fl))}"
+            aria-label="${escapeHtml(farmlandTitle(fl))}"></button>`;
+        })
+        .join("");
+      continue;
+    }
+
+    layer.innerHTML = positionedVehicles
       .map((v) => {
         const { left, top } = worldToStagePercent(v.x, v.z);
-        const dimmed = matched.has(v.id) ? "" : " is-dimmed";
+        const dimmed = matchedVehicles.has(v.id) ? "" : " is-dimmed";
         const selected = v.id === state.selectedId ? " is-selected" : "";
         return `<button type="button" class="map-marker${dimmed}${selected}"
           data-id="${escapeHtml(v.id)}"
@@ -349,7 +513,7 @@ function renderKindControls() {
   }
 
   const filterNow = currentKindFilter();
-  for (const legend of document.querySelectorAll("[data-map-legend]")) {
+  for (const legend of document.querySelectorAll('[data-map-legend][data-legend-kind="vehicles"]')) {
     const chips = kinds
       .map((k) => {
         const on = filterNow === k.id ? " is-active" : "";
@@ -397,6 +561,7 @@ function bindMapInteractions() {
     const tooltip = stage.querySelector("[data-map-tooltip]");
     const coordsEl = stage.closest(".map-wrap")?.querySelector("[data-map-coords]");
     const markers = stage.querySelector("[data-map-markers]");
+    const source = stage.dataset.mapSource || "vehicles";
 
     stage.addEventListener("mousemove", (e) => {
       const world = stagePointerWorld(stage, e.clientX, e.clientY);
@@ -423,12 +588,25 @@ function bindMapInteractions() {
     markers?.addEventListener("pointerover", (e) => {
       const btn = e.target.closest(".map-marker");
       if (!btn || !tooltip) return;
-      const v = state.vehicles.find((item) => item.id === btn.dataset.id);
-      if (!v) return;
-      tooltip.hidden = false;
-      tooltip.innerHTML = `<strong>${escapeHtml(v.name)}</strong>
-        <p class="sub">${escapeHtml(v.kindLabel || kindLabel(v.kind))}${v.brand ? ` · ${escapeHtml(v.brand)}` : ""}</p>
-        <p class="sub">${hasPosition(v) ? `X ${fmtCoord(v.x)} · Y ${fmtCoord(v.y)} · Z ${fmtCoord(v.z)}` : "No position"}</p>`;
+      if (source === "farmlands") {
+        const fl = state.farmlands.find((item) => String(item.id) === btn.dataset.id);
+        if (!fl) return;
+        const area = Number.isFinite(fl.areaHa) ? `${fl.areaHa.toFixed(2)} ha` : "—";
+        const detail = fl.isOwned
+          ? `Owned · farm ${escapeHtml(String(fl.owner))}`
+          : `For sale · ${escapeHtml(money(fl.price))}`;
+        tooltip.hidden = false;
+        tooltip.innerHTML = `<strong>Parcel ${escapeHtml(String(fl.name))}</strong>
+          <p class="sub">${escapeHtml(area)}</p>
+          <p class="sub">${detail}</p>`;
+      } else {
+        const v = state.vehicles.find((item) => item.id === btn.dataset.id);
+        if (!v) return;
+        tooltip.hidden = false;
+        tooltip.innerHTML = `<strong>${escapeHtml(v.name)}</strong>
+          <p class="sub">${escapeHtml(v.kindLabel || kindLabel(v.kind))}${v.brand ? ` · ${escapeHtml(v.brand)}` : ""}</p>
+          <p class="sub">${hasPosition(v) ? `X ${fmtCoord(v.x)} · Y ${fmtCoord(v.y)} · Z ${fmtCoord(v.z)}` : "No position"}</p>`;
+      }
       /* Tooltip sits outside the scaled layer — position vs visible stage. */
       const rect = stage.getBoundingClientRect();
       const left = ((e.clientX - rect.left) / rect.width) * 100;
@@ -448,12 +626,18 @@ function bindMapInteractions() {
       const btn = e.target.closest(".map-marker");
       if (!btn) return;
       e.stopPropagation();
-      selectVehicle(btn.dataset.id === state.selectedId ? null : btn.dataset.id);
+      if (source === "farmlands") {
+        const id = Number(btn.dataset.id);
+        selectFarmland(id === state.selectedFarmlandId ? null : id);
+      } else {
+        selectVehicle(btn.dataset.id === state.selectedId ? null : btn.dataset.id);
+      }
     });
 
     stage.addEventListener("click", (e) => {
       if (e.target.closest(".map-marker")) return;
-      selectVehicle(null);
+      if (source === "farmlands") selectFarmland(null);
+      else selectVehicle(null);
     });
   }
 }
@@ -695,6 +879,11 @@ function bindFilters() {
     renderMapMarkers();
     renderKindControls();
   };
+  const rerenderFields = () => {
+    renderFields();
+    renderMapMarkers();
+    renderFieldLegend();
+  };
   const rerenderEconomy = () => renderEconomy();
   const rerenderMods = () => renderMods();
 
@@ -717,7 +906,35 @@ function bindFilters() {
     selectVehicle(row.dataset.id === state.selectedId ? null : row.dataset.id);
   });
 
+  document.getElementById("field-search").addEventListener("input", rerenderFields);
+  document.getElementById("field-status").addEventListener("change", (e) => {
+    setOwnershipFilter(e.target.value, { syncSelect: false });
+  });
+  document.getElementById("field-sort").addEventListener("change", rerenderFields);
+
+  document.getElementById("field-rows").addEventListener("click", (e) => {
+    const row = e.target.closest("tr[data-id]");
+    if (!row) return;
+    const id = Number(row.dataset.id);
+    selectFarmland(id === state.selectedFarmlandId ? null : id);
+  });
+  document.getElementById("field-rows").addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    const row = e.target.closest("tr[data-id]");
+    if (!row) return;
+    e.preventDefault();
+    const id = Number(row.dataset.id);
+    selectFarmland(id === state.selectedFarmlandId ? null : id);
+  });
+
   document.addEventListener("click", (e) => {
+    const ownershipBtn = e.target.closest(".map-legend-btn[data-ownership]");
+    if (ownershipBtn) {
+      const status = ownershipBtn.dataset.ownership;
+      const next = status === currentOwnershipFilter() ? "all" : status;
+      setOwnershipFilter(next);
+      return;
+    }
     const btn = e.target.closest(".map-legend-btn[data-kind]");
     if (!btn) return;
     const kind = btn.dataset.kind;
@@ -744,8 +961,9 @@ async function refresh() {
       getJSON("/api/career"),
       getJSON("/api/vehicles"),
       getJSON("/api/economy"),
+      getJSON("/api/fields"),
     ]);
-    const labels = ["stats", "career", "vehicles", "economy"];
+    const labels = ["stats", "career", "vehicles", "economy", "fields"];
     const failed = [];
     results.forEach((r, i) => {
       if (r.status === "rejected") failed.push(labels[i]);
@@ -761,14 +979,28 @@ async function refresh() {
       state.kinds = results[2].value.kinds || [];
     }
     if (results[3].status === "fulfilled") state.economy = results[3].value;
+    if (results[4].status === "fulfilled") {
+      state.farmlands = results[4].value.farmlands || [];
+      state.fields = results[4].value.fields || [];
+      state.fieldsSummary = results[4].value.summary || null;
+    }
 
     if (state.selectedId && !state.vehicles.some((v) => v.id === state.selectedId)) {
       state.selectedId = null;
+    }
+    if (
+      state.selectedFarmlandId != null &&
+      !state.farmlands.some((f) => f.id === state.selectedFarmlandId)
+    ) {
+      state.selectedFarmlandId = null;
     }
 
     renderOverview();
     renderKindControls();
     renderVehicles();
+    renderFieldsSummary();
+    renderFieldLegend();
+    renderFields();
     renderMapMarkers();
     renderMapDetail();
     renderEconomy();

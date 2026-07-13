@@ -158,9 +158,14 @@ h3 { font-size: 1.7rem; color: var(--cream); }
   outline: 1px solid var(--line);
 }
 
-.map-wrap--vehicles {
+.map-wrap--vehicles,
+.map-wrap--fields {
   margin: 0 0 1.25rem;
   max-width: 42rem;
+}
+
+.map-wrap--fields {
+  max-width: 36rem;
 }
 
 .map-stage {
@@ -240,6 +245,24 @@ h3 { font-size: 1.7rem; color: var(--cream); }
 .map-marker[data-kind="mod"] { background: var(--rust); }
 .map-marker[data-kind="object"],
 .map-marker[data-kind="other"] { background: var(--muted); }
+
+.map-marker[data-ownership="owned"] {
+  background: var(--gold);
+  border-color: rgba(16, 21, 12, 0.9);
+}
+
+.map-marker[data-ownership="sale"] {
+  background: rgba(183, 194, 164, 0.55);
+  border-color: rgba(16, 21, 12, 0.55);
+  box-shadow: 0 0 0 1px rgba(243, 234, 210, 0.12);
+}
+
+.map-marker.is-field {
+  /* diameter set inline via --marker-size from area */
+  width: var(--marker-size, 12px);
+  height: var(--marker-size, 12px);
+  margin: calc(var(--marker-size, 12px) / -2) 0 0 calc(var(--marker-size, 12px) / -2);
+}
 
 .map-marker.is-dimmed {
   opacity: 0.22;
@@ -377,6 +400,11 @@ h3 { font-size: 1.7rem; color: var(--cream); }
 .map-legend-btn[data-kind="object"]::before,
 .map-legend-btn[data-kind="other"]::before { background: var(--muted); }
 
+.map-legend-btn[data-ownership="owned"]::before { background: var(--gold); }
+.map-legend-btn[data-ownership="sale"]::before {
+  background: rgba(183, 194, 164, 0.7);
+}
+
 .map-legend-hint {
   flex: 1 0 100%;
   margin: 0;
@@ -445,11 +473,32 @@ h3 { font-size: 1.7rem; color: var(--cream); }
   background: rgba(226, 184, 74, 0.12);
 }
 
-#vehicle-rows tr.is-selected td:first-child strong::after {
+#vehicle-rows tr.is-selected td:first-child strong::after,
+#field-rows tr.is-selected td:first-child strong::after {
   content: " · on map";
   color: var(--gold);
   font-weight: 600;
   font-size: 0.78rem;
+}
+
+#field-rows tr {
+  cursor: pointer;
+}
+
+#field-rows tr.is-selected {
+  background: rgba(226, 184, 74, 0.12);
+}
+
+.status-pill {
+  display: inline-block;
+  font-size: 0.78rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.status-pill.is-owned {
+  color: var(--gold);
 }
 
 .coord-cell {
