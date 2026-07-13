@@ -1,0 +1,58 @@
+﻿<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<modDesc descVersion="94">
+    <author>Ragman2414</author>
+    <version>1.0.0.0</version>
+    <title>
+        <en>Sales Plus</en>
+        <fr>Vente Plus</fr>
+        <de>Angebote Plus</de>
+    </title>
+    <description>
+        <en><![CDATA[
+This mod modifies the sales system. Discounts now depend on the age and working hours of the equipment.
+
+Up to 100 pieces of equipment can now be on sale simultaneously, 50 generated and 50 from multiplayer sales.
+The likelihood of a sale being generated or created from multiplayer sales has been increased.
+Maintenance on vehicles in the sale has already been completed by the dealer, so no repairs are needed after purchase. 
+Repainting is still required.
+
+The following commands have been added for admins:
+ - rgGenerateSale - Generates a random sale.
+]]></en>
+        <fr><![CDATA[
+Ce modifie le système de vente. Les remises dépendent désormais de l'âge et des heures de travail des équipements.
+
+Jusqu'à 100 équipements peuvent désormais être inclus dans une vente simultanément : 50 générés et 50 provenant de transactions multijoueurs.
+La probabilité qu'une vente soit générée ou créée à partir de transactions multijoueurs a été augmentée.
+L'entretien des véhicules en vente a déjà été effectué par le concessionnaire, il n'est donc pas nécessaire de les réparer après l'achat. Cependant, la peinture reste à réaliser.
+
+Les commandes suivantes ont été ajoutées pour les administrateurs :
+ - rgGenerateSale - Génère une vente aléatoire.
+]]></fr>
+        <de><![CDATA[
+Dieser Mod verändert das Angebotssystem. Der Rabatt hängt jetzt vom Alter und den Arbeitsstunden der Geräte ab.
+
+Es können nun bis zu 100 Geräte gleichzeitig im Angebot sein, 50 generierte und 50 aus Mutliplayer-Verkauf.
+Die Wahrscheinlichkeit, dass ein Angebot generiert oder aus Mutliplayer-Verkauf erstellt wird, wurde erhöht.
+Die Wartung der Fahrzeuge im Angebot wurde bereits vom Händler durchgeführt, daher sind nach dem Kauf keine Reparaturen erforderlich. 
+Lackierungen müssen jedoch weiterhin vorgenommen werden.
+
+Für Admins wurden folgende Befehle hinzugefügt:
+ - rgGenerateSale - Generiert einen zufällige Angebot.
+]]></de>
+    </description>
+    <iconFilename>icon_salesPlus.dds</iconFilename>
+    <multiplayer supported="true" />
+    <extraSourceFiles>
+        <sourceFile filename="sales.lua" />
+        <sourceFile filename="salesUi.lua" />
+    </extraSourceFiles>
+
+    <l10n>
+        <text name="now_in_sale">
+            <fr>Maintenant en vente</fr>
+            <en>Now on sale</en>
+            <de>Jetzt im Angebot</de>
+        </text>
+    </l10n>
+</modDesc>
