@@ -990,7 +990,10 @@ class App:
 def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
-        timeout = 15
+        # Keep-alive from cloudflared / browsers idles between polls; a short
+        # socket timeout produces spurious "Request timed out" and can strand
+        # in-flight JSON refreshes so the Fields panel never fills.
+        timeout = None
         server_version = "fs25-dashboard/0.1"
         sys_version = ""
 

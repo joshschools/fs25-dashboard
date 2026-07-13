@@ -141,12 +141,21 @@ function setKindFilter(kind, { syncSelect = true } = {}) {
 }
 
 async function getJSON(path) {
-  const res = await fetch(path, { cache: "no-store" });
-  if (!res.ok) {
-    const body = await res.json().catch(() => ({}));
-    throw new Error(body.error || res.statusText);
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 25_000);
+  try {
+    const res = await fetch(path, { cache: "no-store", signal: ctrl.signal });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(body.error || res.statusText);
+    }
+    return await res.json();
+  } catch (err) {
+    if (err?.name === "AbortError") throw new Error(`${path} timed out`);
+    throw err;
+  } finally {
+    clearTimeout(timer);
   }
-  return res.json();
 }
 
 function showPanel(name) {
@@ -352,11 +361,56 @@ function growthCell(fl) {
   return bits.length ? escapeHtml(bits.join(" · ")) : "—";
 }
 
+function renderFields() {
+  const tbody = document.getElementById("field-rows");
+  const empty = document.getElementById("field-empty");
+  if (!tbody || !empty) return;
+
+  if (!state.fieldsSummary) {
+    tbody.innerHTML = "";
+    empty.hidden = false;
+    empty.textContent = "Loading field data…";
+    return;
+  }
+
+  const list = filteredFarmlands();
+  empty.textContent = "No parcels match that filter.";
+  empty.hidden = list.length > 0;
+  tbody.innerHTML = list
+    .map((fl) => {
+      const selected = fl.id === state.selectedFarmlandId ? " is-selected" : "";
+      const status = fl.isOwned
+        ? `<span class="status-pill is-owned">Owned · farm ${escapeHtml(String(fl.owner))}</span>`
+        : `<span class="status-pill">For sale</span>`;
+      const priceCell = fl.isOwned ? "—" : money(fl.price);
+      const coords = hasPosition(fl)
+        ? `<span class="coord-cell">${fmtCoord(fl.x)}, ${fmtCoord(fl.z)}</span>`
+        : `<span class="coord-cell missing">—</span>`;
+      const readyCls = fl.readyToHarvest ? " is-ready" : "";
+      return `<tr class="${selected.trim()}${readyCls}" data-id="${escapeHtml(String(fl.id))}" tabindex="0">
+        <td><strong>${escapeHtml(String(fl.name))}</strong></td>
+        <td>${fl.fieldId != null ? escapeHtml(String(fl.fieldId)) : "—"}</td>
+        <td>${cropCell(fl)}</td>
+        <td>${growthCell(fl)}</td>
+        <td>${Number.isFinite(fl.areaHa) ? `${fl.areaHa.toFixed(2)} ha` : "—"}</td>
+        <td>${status}</td>
+        <td>${priceCell}</td>
+        <td>${coords}</td>
+      </tr>`;
+    })
+    .join("");
+}
+
 function renderFieldsSummary() {
   const s = state.fieldsSummary;
   const root = document.getElementById("fields-stats");
   const lede = document.getElementById("fields-lede");
-  if (!root || !s) return;
+  if (!root || !lede) return;
+  if (!s) {
+    root.innerHTML = "";
+    lede.textContent = "Waiting for field feed…";
+    return;
+  }
   const enrich = s.enrichment;
   if (enrich) {
     lede.textContent =
@@ -399,37 +453,6 @@ function renderFieldLegend() {
         : `<p class="map-legend-hint">Filtering · <button type="button" class="map-legend-btn is-active" data-ownership="all" aria-pressed="true">Show all</button></p>`;
     legend.innerHTML = chips + hint;
   }
-}
-
-function renderFields() {
-  const list = filteredFarmlands();
-  const tbody = document.getElementById("field-rows");
-  const empty = document.getElementById("field-empty");
-  if (!tbody || !empty) return;
-  empty.hidden = list.length > 0;
-  tbody.innerHTML = list
-    .map((fl) => {
-      const selected = fl.id === state.selectedFarmlandId ? " is-selected" : "";
-      const status = fl.isOwned
-        ? `<span class="status-pill is-owned">Owned · farm ${escapeHtml(String(fl.owner))}</span>`
-        : `<span class="status-pill">For sale</span>`;
-      const priceCell = fl.isOwned ? "—" : money(fl.price);
-      const coords = hasPosition(fl)
-        ? `<span class="coord-cell">${fmtCoord(fl.x)}, ${fmtCoord(fl.z)}</span>`
-        : `<span class="coord-cell missing">—</span>`;
-      const readyCls = fl.readyToHarvest ? " is-ready" : "";
-      return `<tr class="${selected.trim()}${readyCls}" data-id="${escapeHtml(String(fl.id))}" tabindex="0">
-        <td><strong>${escapeHtml(String(fl.name))}</strong></td>
-        <td>${fl.fieldId != null ? escapeHtml(String(fl.fieldId)) : "—"}</td>
-        <td>${cropCell(fl)}</td>
-        <td>${growthCell(fl)}</td>
-        <td>${Number.isFinite(fl.areaHa) ? `${fl.areaHa.toFixed(2)} ha` : "—"}</td>
-        <td>${status}</td>
-        <td>${priceCell}</td>
-        <td>${coords}</td>
-      </tr>`;
-    })
-    .join("");
 }
 
 function selectVehicle(id, { scrollRow = false } = {}) {
@@ -1093,5 +1116,7 @@ bindFilters();
 bindMapInteractions();
 syncPanelFromHash();
 window.addEventListener("hashchange", syncPanelFromHash);
+renderFieldsSummary();
+renderFields();
 refresh();
 setInterval(refresh, 60_000);
