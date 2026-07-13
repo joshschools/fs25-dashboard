@@ -16,12 +16,19 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode
 from urllib.request import Request, urlopen
 
 log = logging.getLogger("fs25-dashboard")
 
 MAX_UPSTREAM_BYTES = 10 * 1024 * 1024
+MAX_SUBMISSION_BYTES = 16 * 1024
+
+# Classifier fell back to these — good candidates for user submissions.
+GENERIC_KINDS = frozenset({"other", "mod", "vehicle", "object"})
+
+# User-provided stem → kind overrides (from ASSET_HINTS_FILE); checked before built-in hints.
+_USER_STEM_HINTS: dict[str, str] = {}
 
 
 def load_dotenv(path: Path) -> None:
@@ -463,6 +470,8 @@ def classify_asset_kind(filename: str, fill_type: str = "") -> str:
     if is_placeable and fill in {"fertilizer", "herbicide", "lime", "seeds", "seed"}:
         return "seed" if fill.startswith("seed") else fill
 
+    if stem in _USER_STEM_HINTS:
+        return _USER_STEM_HINTS[stem]
     if stem in _KIND_STEM_HINTS:
         return _KIND_STEM_HINTS[stem]
 
@@ -838,6 +847,165 @@ def parse_career(data: bytes) -> dict[str, Any]:
     }
 
 
+def load_asset_hints(path: Path | None) -> dict[str, str]:
+    """Load optional stem→kind overrides from JSON: {\"stems\": {\"puma\": \"tractor\"}}."""
+    if path is None or not path.is_file():
+        return {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as e:
+        log.warning("asset hints %s: %s", path, e)
+        return {}
+    stems = payload.get("stems") if isinstance(payload, dict) else None
+    if not isinstance(stems, dict):
+        return {}
+    valid = set(KIND_LABELS)
+    out: dict[str, str] = {}
+    for raw_key, raw_kind in stems.items():
+        key = str(raw_key).strip().lower()
+        kind = str(raw_kind).strip().lower()
+        if key and kind in valid:
+            out[key] = kind
+    return out
+
+
+def apply_user_stem_hints(hints: dict[str, str]) -> None:
+    _USER_STEM_HINTS.clear()
+    _USER_STEM_HINTS.update(hints)
+
+
+def annotate_vehicles(vehicles: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    for v in vehicles:
+        v["needsReview"] = v.get("kind") in GENERIC_KINDS
+    return vehicles
+
+
+class SubmissionsStore:
+    """Append-only JSONL store for classification suggestions."""
+
+    def __init__(
+        self,
+        path: Path,
+        *,
+        admin_token: str | None = None,
+        max_per_hour: int = 30,
+    ) -> None:
+        self.path = path
+        self.admin_token = admin_token
+        self.max_per_hour = max(1, max_per_hour)
+        self._lock = threading.Lock()
+        self._recent: dict[str, list[float]] = {}
+
+    @property
+    def enabled(self) -> bool:
+        return True
+
+    def _rate_ok(self, ip: str) -> bool:
+        now = time.monotonic()
+        window = 3600.0
+        with self._lock:
+            times = [t for t in self._recent.get(ip, []) if now - t < window]
+            if len(times) >= self.max_per_hour:
+                self._recent[ip] = times
+                return False
+            times.append(now)
+            self._recent[ip] = times
+        return True
+
+    def append(self, record: dict[str, Any], remote: str) -> None:
+        if not self._rate_ok(remote):
+            raise ValueError("rate limit exceeded — try again later")
+        record = dict(record)
+        record["submittedAt"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        record["remoteAddr"] = remote
+        line = json.dumps(record, allow_nan=False) + "\n"
+        with self._lock:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with self.path.open("a", encoding="utf-8") as fh:
+                fh.write(line)
+
+    def list_records(self, token: str | None) -> list[dict[str, Any]]:
+        if self.admin_token and token != self.admin_token:
+            raise PermissionError("invalid admin token")
+        if not self.path.is_file():
+            return []
+        out: list[dict[str, Any]] = []
+        for raw in self.path.read_text(encoding="utf-8").splitlines():
+            line = raw.strip()
+            if not line:
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(row, dict):
+                out.append(row)
+        return out
+
+
+def _clean_str(value: Any, *, max_len: int = 500) -> str:
+    return str(value or "").strip()[:max_len]
+
+
+def validate_submission(body: Any) -> dict[str, Any]:
+    if not isinstance(body, dict):
+        raise ValueError("body must be a JSON object")
+    # Honeypot for bots — must stay empty.
+    if _clean_str(body.get("website")):
+        raise ValueError("invalid submission")
+
+    kind = _clean_str(body.get("type")).lower()
+    if kind not in {"vehicle", "mod"}:
+        raise ValueError("type must be vehicle or mod")
+
+    suggested = _clean_str(body.get("suggestedKind")).lower()
+    note = _clean_str(body.get("note"), max_len=2000)
+    if suggested and suggested not in KIND_LABELS:
+        raise ValueError("suggestedKind is not a recognized equipment type")
+    if not suggested and not note:
+        raise ValueError("pick a suggested type or add a note")
+
+    record: dict[str, Any] = {
+        "type": kind,
+        "suggestedKind": suggested or None,
+        "note": note or None,
+    }
+
+    if kind == "vehicle":
+        record.update(
+            {
+                "itemId": _clean_str(body.get("itemId"), max_len=120),
+                "filename": _clean_str(body.get("filename"), max_len=400),
+                "name": _clean_str(body.get("name"), max_len=200),
+                "brand": _clean_str(body.get("brand"), max_len=200),
+                "currentKind": _clean_str(body.get("currentKind"), max_len=40),
+            }
+        )
+        suggested_name = _clean_str(body.get("suggestedName"), max_len=200)
+        suggested_brand = _clean_str(body.get("suggestedBrand"), max_len=200)
+        if suggested_name:
+            record["suggestedName"] = suggested_name
+        if suggested_brand:
+            record["suggestedBrand"] = suggested_brand
+        if not record["filename"] and not record["itemId"]:
+            raise ValueError("vehicle submission needs filename or itemId")
+    else:
+        record.update(
+            {
+                "modName": _clean_str(body.get("modName") or body.get("name"), max_len=200),
+                "title": _clean_str(body.get("title"), max_len=300),
+                "author": _clean_str(body.get("author"), max_len=200),
+            }
+        )
+        suggested_title = _clean_str(body.get("suggestedTitle"), max_len=300)
+        if suggested_title:
+            record["suggestedTitle"] = suggested_title
+        if not record["modName"]:
+            raise ValueError("mod submission needs modName")
+
+    return record
+
+
 def parse_vehicles(data: bytes) -> list[dict[str, Any]]:
     root = ET.fromstring(data)
     out: list[dict[str, Any]] = []
@@ -961,17 +1129,29 @@ class App:
         web_root: Path,
         fields_enrich_path: Path | None = None,
         ui: dict[str, Any] | None = None,
+        submissions: SubmissionsStore | None = None,
     ) -> None:
         self.client = client
         self.cache = cache
         self.web_root = web_root.resolve()
         self.fields_enrich_path = fields_enrich_path
         self.ui = ui or {}
+        self.submissions = submissions
 
     def stats_payload(self) -> dict[str, Any]:
         payload = parse_stats(self.cached("stats", self.client.stats))
         payload["ui"] = self.ui
         return payload
+
+    def vehicles_payload(self) -> dict[str, Any]:
+        vehicles = annotate_vehicles(parse_vehicles(self.client.savegame("vehicles")[0]))
+        present = {v["kind"] for v in vehicles}
+        kinds = [
+            {"id": kid, "label": label}
+            for kid, label in KIND_LABELS.items()
+            if kid in present
+        ]
+        return {"vehicles": vehicles, "count": len(vehicles), "kinds": kinds}
 
     def cached(self, key: str, fetch: Callable[[], tuple[bytes, str]]) -> bytes:
         data, _ct = self.cache.get_or_load(key, fetch)
@@ -1066,9 +1246,61 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
             self._head_only = True
             self.do_GET()
 
+        def _read_json_body(self) -> Any:
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            if length <= 0:
+                raise ValueError("empty body")
+            if length > MAX_SUBMISSION_BYTES:
+                raise ValueError("payload too large")
+            raw = self.rfile.read(length)
+            return json.loads(raw.decode("utf-8"))
+
+        def _query_token(self) -> str | None:
+            qs = self.path.split("?", 1)
+            if len(qs) < 2:
+                return None
+            params = parse_qs(qs[1], keep_blank_values=True)
+            tok = params.get("token", [None])[0]
+            return tok.strip() if tok else None
+
+        def do_POST(self) -> None:  # noqa: N802
+            path = self.path.split("?", 1)[0]
+            try:
+                if path != "/api/submissions":
+                    self._json(404, {"error": "not found"})
+                    return
+                store = app.submissions
+                if store is None:
+                    self._json(503, {"error": "submissions disabled"})
+                    return
+                body = self._read_json_body()
+                record = validate_submission(body)
+                store.append(record, self.client_address[0])
+                self._json(201, {"ok": True})
+            except ValueError as e:
+                self._json(400, {"error": str(e)})
+            except (BrokenPipeError, ConnectionResetError):
+                self.close_connection = True
+            except json.JSONDecodeError:
+                self._json(400, {"error": "invalid JSON"})
+            except Exception as e:  # noqa: BLE001
+                self._err(e)
+
         def do_GET(self) -> None:  # noqa: N802
             path = self.path.split("?", 1)[0]
             try:
+                if path == "/api/submissions":
+                    store = app.submissions
+                    if store is None:
+                        self._json(503, {"error": "submissions disabled"})
+                        return
+                    try:
+                        rows = store.list_records(self._query_token())
+                    except PermissionError:
+                        self._json(403, {"error": "forbidden"})
+                        return
+                    self._json(200, {"submissions": rows, "count": len(rows)})
+                    return
                 if path == "/api/health":
                     self._json(
                         200,
@@ -1094,18 +1326,7 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                     )
                     return
                 if path == "/api/vehicles":
-
-                    def vehicles_payload() -> dict[str, Any]:
-                        vehicles = parse_vehicles(app.client.savegame("vehicles")[0])
-                        present = {v["kind"] for v in vehicles}
-                        kinds = [
-                            {"id": kid, "label": label}
-                            for kid, label in KIND_LABELS.items()
-                            if kid in present
-                        ]
-                        return {"vehicles": vehicles, "count": len(vehicles), "kinds": kinds}
-
-                    self._json_bytes(app.cached_json("vehicles", vehicles_payload))
+                    self._json_bytes(app.cached_json("vehicles", app.vehicles_payload))
                     return
                 if path == "/api/economy":
                     self._json_bytes(
@@ -1170,12 +1391,26 @@ def main() -> None:
     enrich_raw = env("FS25_FIELDS_ENRICH")
     enrich_path = Path(enrich_raw).expanduser() if enrich_raw else None
 
+    hints_raw = env("ASSET_HINTS_FILE")
+    hints_path = Path(hints_raw).expanduser() if hints_raw else None
+    apply_user_stem_hints(load_asset_hints(hints_path))
+
+    submissions: SubmissionsStore | None = None
+    submissions_raw = env("SUBMISSIONS_FILE")
+    if submissions_raw:
+        submissions = SubmissionsStore(
+            Path(submissions_raw).expanduser(),
+            admin_token=env("SUBMISSIONS_ADMIN_TOKEN"),
+        )
+
     # UI config forwarded to the frontend via /api/stats.
     ui = {
         "title": env("DASHBOARD_TITLE", "FS25 Dashboard"),
         "currency": (env("CURRENCY", "USD") or "USD").upper(),
         "mapInset": parse_inset(env("MAP_INSET")),
         "mapFlipZ": parse_bool(env("MAP_FLIP_Z")),
+        "submissionsEnabled": submissions is not None,
+        "kindOptions": [{"id": k, "label": v} for k, v in KIND_LABELS.items()],
     }
 
     host, _, port_s = listen.rpartition(":")
@@ -1191,15 +1426,18 @@ def main() -> None:
         web_root,
         fields_enrich_path=enrich_path,
         ui=ui,
+        submissions=submissions,
     )
     httpd = ThreadingHTTPServer((host, port), make_handler(app))
     log.info(
-        "listening on %s:%s (proxying %s, cache=%ss, fields_enrich=%s)",
+        "listening on %s:%s (proxying %s, cache=%ss, fields_enrich=%s, submissions=%s, asset_hints=%s)",
         host,
         port,
         base,
         ttl,
         enrich_path or "off",
+        submissions.path if submissions else "off",
+        hints_path or "off",
     )
     httpd.serve_forever()
 

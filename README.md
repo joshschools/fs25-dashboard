@@ -54,8 +54,23 @@ Or set `FS25_FIELDS_ENRICH` to a mod-written `fields.json` (FarmMonitor-compatib
 | `MAP_INSET` | no | `0.25` | Map JPEG border fraction per side; tune if markers are offset |
 | `MAP_FLIP_Z` | no | `false` | Set `true` if map markers appear mirrored N/S |
 | `FS25_FIELDS_ENRICH` | no | — | Path to `fields.xml` or `fields.json` for crop enrichment |
+| `ASSET_HINTS_FILE` | no | — | JSON stem→kind overrides applied at startup |
+| `SUBMISSIONS_FILE` | no | — | Enable “Suggest type” UI; append suggestions to this JSONL file |
+| `SUBMISSIONS_ADMIN_TOKEN` | no | — | Required to list submissions via `GET /api/submissions?token=…` |
 
 Map tuning: if equipment or field markers sit in the wrong place, adjust `MAP_INSET` (try `0` for maps that fill the whole JPEG, or `0.25` for the stock dedi border). Toggle `MAP_FLIP_Z=true` if they look flipped vertically.
+
+### Classification submissions
+
+When `SUBMISSIONS_FILE` is set, the Vehicles and Mods panels show **Suggest** actions for items the classifier could not pin down (`other`, `mod`, `vehicle`, `object`). Submissions append to a JSONL file (one JSON object per line) with rate limiting per IP.
+
+Review suggestions:
+
+```bash
+curl "http://localhost:8080/api/submissions?token=YOUR_ADMIN_TOKEN"
+```
+
+Promote approved vehicle stems into `ASSET_HINTS_FILE` (copy from `data/asset_hints.example.json`) and restart the dashboard — no code change needed.
 
 ## API (JSON, no secrets)
 
@@ -68,6 +83,8 @@ Map tuning: if equipment or field markers sit in the wrong place, adjust `MAP_IN
 | `GET /api/vehicles` | savegame `vehicles` |
 | `GET /api/economy` | savegame `economy` |
 | `GET /api/map.jpg` | `/feed/dedicated-server-stats-map.jpg` |
+| `POST /api/submissions` | user classification suggestions (when enabled) |
+| `GET /api/submissions?token=` | list suggestions (admin token if configured) |
 
 ## Known limitations
 

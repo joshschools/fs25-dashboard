@@ -719,6 +719,121 @@ th {
 
 .mod-list small { color: var(--muted); }
 
+.tag-unknown {
+  display: inline-block;
+  margin-left: 0.35rem;
+  padding: 0.1rem 0.45rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--gold);
+  border: 1px solid color-mix(in srgb, var(--gold) 45%, transparent);
+}
+
+.link-btn {
+  display: inline-block;
+  margin-top: 0.25rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--gold);
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
+.link-btn:hover { color: var(--cream); }
+
+.field-check .check-row {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-height: 2.35rem;
+  color: var(--cream);
+  font-size: 0.95rem;
+}
+
+.submit-dialog {
+  width: min(28rem, calc(100vw - 2rem));
+  max-height: calc(100vh - 2rem);
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg1);
+  color: var(--cream);
+  box-shadow: 0 24px 64px rgb(0 0 0 / 45%);
+}
+
+.submit-dialog::backdrop {
+  background: rgb(0 0 0 / 55%);
+}
+
+.submit-dialog form {
+  display: grid;
+  gap: 0.85rem;
+  padding: 1.1rem 1.2rem 1.2rem;
+}
+
+.submit-head {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.submit-head h2 {
+  margin: 0;
+  font-size: 1.55rem;
+}
+
+.icon-btn {
+  min-width: 2rem;
+  min-height: 2rem;
+  padding: 0;
+  font-size: 1.35rem;
+  line-height: 1;
+}
+
+.submit-honeypot {
+  position: absolute;
+  left: -9999px;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+
+.submit-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.55rem;
+}
+
+.submit-status {
+  margin: 0;
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+
+.submit-status.is-error { color: #f08080; }
+.submit-status.is-ok { color: var(--up); }
+
+.toast {
+  position: fixed;
+  right: 1rem;
+  bottom: 1rem;
+  z-index: 30;
+  margin: 0;
+  padding: 0.65rem 0.9rem;
+  border-radius: 8px;
+  background: var(--bg1);
+  border: 1px solid var(--line);
+  color: var(--cream);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 35%);
+}
+
 .foot {
   padding: 1.5rem;
   color: var(--muted);

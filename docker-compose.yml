@@ -15,10 +15,16 @@ services:
       CURRENCY: ${CURRENCY:-USD}
       MAP_INSET: ${MAP_INSET:-}
       MAP_FLIP_Z: ${MAP_FLIP_Z:-}
+      ASSET_HINTS_FILE: ${ASSET_HINTS_FILE:-}
+      SUBMISSIONS_FILE: ${SUBMISSIONS_FILE:-}
+      SUBMISSIONS_ADMIN_TOKEN: ${SUBMISSIONS_ADMIN_TOKEN:-}
     restart: unless-stopped
     read_only: true
     tmpfs:
       - /tmp
+    # Writable mount for submissions (when SUBMISSIONS_FILE is under /data):
+    # volumes:
+    #   - ./data:/data
     security_opt:
       - no-new-privileges:true
     cap_drop:

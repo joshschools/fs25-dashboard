@@ -16,6 +16,7 @@ const state = {
   mods: [],
   selectedId: null,
   selectedFarmlandId: null,
+  submitDraft: null,
   /**
    * Dedicated-server map.jpg may paint the playable overview inside a
    * decorative border. World ±mapSize/2 maps into the playable square.
@@ -56,6 +57,120 @@ document.documentElement.style.setProperty(
   "--map-scale",
   String(1 / (1 - 2 * state.mapInset)),
 );
+
+function submissionsEnabled() {
+  return !!state.stats?.ui?.submissionsEnabled;
+}
+
+function kindOptionsAll() {
+  return state.stats?.ui?.kindOptions || state.kinds || [];
+}
+
+function showToast(message, { ms = 3200 } = {}) {
+  const el = document.getElementById("toast");
+  if (!el) return;
+  el.textContent = message;
+  el.hidden = false;
+  clearTimeout(showToast._timer);
+  showToast._timer = setTimeout(() => {
+    el.hidden = true;
+  }, ms);
+}
+
+function syncSubmissionUiVisibility() {
+  const wrap = document.getElementById("vehicle-unknown-wrap");
+  if (wrap) wrap.hidden = !submissionsEnabled();
+}
+
+function populateSubmitKindSelect(currentKind) {
+  const select = document.getElementById("submit-kind");
+  if (!select) return;
+  const options = kindOptionsAll();
+  select.innerHTML =
+    `<option value="">— pick one —</option>`
+    + options
+      .map(
+        (k) =>
+          `<option value="${escapeHtml(k.id)}"${k.id === currentKind ? " selected" : ""}>${escapeHtml(k.label || k.id)}</option>`,
+      )
+      .join("");
+}
+
+function openSubmitDialog(draft) {
+  if (!submissionsEnabled()) {
+    showToast("Submissions are not enabled on this server.");
+    return;
+  }
+  state.submitDraft = draft;
+  const dialog = document.getElementById("submit-dialog");
+  const context = document.getElementById("submit-context");
+  const status = document.getElementById("submit-status");
+  const titleField = document.getElementById("submit-title-field");
+  const nameField = document.getElementById("submit-name-field");
+  const brandField = document.getElementById("submit-brand-field");
+  const note = document.getElementById("submit-note");
+  const suggestedTitle = document.getElementById("submit-suggested-title");
+  const suggestedName = document.getElementById("submit-suggested-name");
+  const suggestedBrand = document.getElementById("submit-suggested-brand");
+  const honeypot = document.getElementById("submit-website");
+  if (!dialog || !context) return;
+
+  document.getElementById("submit-title").textContent =
+    draft.type === "mod" ? "Suggest mod details" : "Suggest equipment type";
+
+  if (draft.type === "vehicle") {
+    context.textContent = `${draft.name || "Equipment"} · currently “${draft.currentKindLabel || draft.currentKind || "unknown"}”`;
+    titleField.hidden = true;
+    nameField.hidden = false;
+    brandField.hidden = false;
+    suggestedName.value = "";
+    suggestedBrand.value = "";
+    populateSubmitKindSelect(draft.currentKind);
+  } else {
+    context.textContent = `${draft.title || draft.modName} · ${draft.modName}`;
+    titleField.hidden = false;
+    nameField.hidden = true;
+    brandField.hidden = true;
+    suggestedTitle.value = "";
+    populateSubmitKindSelect("");
+  }
+
+  note.value = "";
+  if (status) {
+    status.hidden = true;
+    status.textContent = "";
+    status.className = "submit-status";
+  }
+  if (honeypot) honeypot.value = "";
+
+  if (typeof dialog.showModal === "function") dialog.showModal();
+}
+
+function closeSubmitDialog() {
+  const dialog = document.getElementById("submit-dialog");
+  if (dialog?.open) dialog.close();
+  state.submitDraft = null;
+}
+
+async function sendSubmission(payload) {
+  const res = await fetch("/api/submissions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.error || res.statusText);
+}
+
+function vehicleSuggestButton(v) {
+  if (!submissionsEnabled()) return "";
+  return `<button type="button" class="link-btn" data-suggest-vehicle="${escapeHtml(v.id)}">Suggest type</button>`;
+}
+
+function modSuggestButton(m) {
+  if (!submissionsEnabled()) return "";
+  return `<button type="button" class="link-btn" data-suggest-mod="${escapeHtml(m.name)}">Suggest</button>`;
+}
 
 function money(n) {
   const currency = state.stats?.ui?.currency || "USD";
@@ -255,9 +370,11 @@ function renderOverview() {
 function filteredVehicles() {
   const q = document.getElementById("vehicle-search").value.trim().toLowerCase();
   const kind = currentKindFilter();
+  const unknownOnly = document.getElementById("vehicle-unknown-only")?.checked;
   const sort = document.getElementById("vehicle-sort").value;
   let list = state.vehicles.slice();
   if (kind !== "all") list = list.filter((v) => kindMatchesFilter(v.kind, kind));
+  if (unknownOnly) list = list.filter((v) => v.needsReview);
   if (q) list = list.filter((v) => (v.searchText || "").includes(q));
   list.sort((a, b) => {
     if (sort === "hours") return (b.operatingHours || 0) - (a.operatingHours || 0);
@@ -539,6 +656,7 @@ function renderMapDetail() {
     </dl>
     <div class="map-detail-actions">
       <button type="button" data-goto-vehicles>Open in Vehicles</button>
+      ${submissionsEnabled() ? `<button type="button" data-suggest-vehicle="${escapeHtml(v.id)}">Suggest type</button>` : ""}
       <button type="button" class="ghost" data-clear-selection>Clear</button>
     </div>
   `;
@@ -548,6 +666,17 @@ function renderMapDetail() {
   });
   mapDetailEl.querySelector("[data-clear-selection]")?.addEventListener("click", () => {
     selectVehicle(null);
+  });
+  mapDetailEl.querySelector("[data-suggest-vehicle]")?.addEventListener("click", () => {
+    openSubmitDialog({
+      type: "vehicle",
+      itemId: v.id,
+      filename: v.filename,
+      name: v.name,
+      brand: v.brand,
+      currentKind: v.kind,
+      currentKindLabel: v.kindLabel || kindLabel(v.kind),
+    });
   });
 }
 
@@ -789,7 +918,9 @@ function renderVehicles() {
       return `<tr class="${selected.trim()}" data-id="${escapeHtml(v.id)}" tabindex="0">
         <td>
           <strong>${escapeHtml(v.name)}</strong>
+          ${v.needsReview ? `<span class="tag-unknown">Unknown</span>` : ""}
           <div class="sub">${escapeHtml(v.kindLabel || kindLabel(v.kind))}</div>
+          ${vehicleSuggestButton(v)}
         </td>
         <td>${escapeHtml(v.brand || "—")}</td>
         <td>${fill}</td>
@@ -995,6 +1126,7 @@ function renderMods() {
         <div>
           <strong>${escapeHtml(m.title || m.name)}</strong>
           <br /><small>${escapeHtml(m.author || "unknown")} · ${escapeHtml(m.version || "")}</small>
+          ${modSuggestButton(m)}
         </div>
         <small>${escapeHtml(m.name)}</small>
       </li>`,
@@ -1021,8 +1153,26 @@ function bindFilters() {
     setKindFilter(e.target.value, { syncSelect: false });
   });
   document.getElementById("vehicle-sort").addEventListener("change", rerenderVehicles);
+  document.getElementById("vehicle-unknown-only")?.addEventListener("change", rerenderVehicles);
 
   document.getElementById("vehicle-rows").addEventListener("click", (e) => {
+    const suggest = e.target.closest("[data-suggest-vehicle]");
+    if (suggest) {
+      e.stopPropagation();
+      const v = state.vehicles.find((item) => item.id === suggest.dataset.suggestVehicle);
+      if (v) {
+        openSubmitDialog({
+          type: "vehicle",
+          itemId: v.id,
+          filename: v.filename,
+          name: v.name,
+          brand: v.brand,
+          currentKind: v.kind,
+          currentKindLabel: v.kindLabel || kindLabel(v.kind),
+        });
+      }
+      return;
+    }
     const row = e.target.closest("tr[data-id]");
     if (!row) return;
     selectVehicle(row.dataset.id === state.selectedId ? null : row.dataset.id);
@@ -1080,6 +1230,83 @@ function bindFilters() {
   });
 
   document.getElementById("mod-search").addEventListener("input", rerenderMods);
+  document.getElementById("mod-list").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-suggest-mod]");
+    if (!btn) return;
+    const modName = btn.dataset.suggestMod;
+    const m = state.mods.find((item) => item.name === modName);
+    if (!m) return;
+    openSubmitDialog({
+      type: "mod",
+      modName: m.name,
+      title: m.title,
+      author: m.author,
+    });
+  });
+}
+
+function bindSubmissionForm() {
+  const form = document.getElementById("submit-form");
+  const dialog = document.getElementById("submit-dialog");
+  if (!form || !dialog) return;
+
+  document.querySelectorAll("[data-close-submit]").forEach((btn) => {
+    btn.addEventListener("click", closeSubmitDialog);
+  });
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const draft = state.submitDraft;
+    const status = document.getElementById("submit-status");
+    const sendBtn = document.getElementById("submit-send");
+    if (!draft) return;
+
+    const payload = {
+      type: draft.type,
+      suggestedKind: document.getElementById("submit-kind")?.value || "",
+      note: document.getElementById("submit-note")?.value || "",
+      website: document.getElementById("submit-website")?.value || "",
+    };
+
+    if (draft.type === "vehicle") {
+      Object.assign(payload, {
+        itemId: draft.itemId,
+        filename: draft.filename,
+        name: draft.name,
+        brand: draft.brand,
+        currentKind: draft.currentKind,
+        suggestedName: document.getElementById("submit-suggested-name")?.value || "",
+        suggestedBrand: document.getElementById("submit-suggested-brand")?.value || "",
+      });
+    } else {
+      Object.assign(payload, {
+        modName: draft.modName,
+        title: draft.title,
+        author: draft.author,
+        suggestedTitle: document.getElementById("submit-suggested-title")?.value || "",
+      });
+    }
+
+    if (status) {
+      status.hidden = false;
+      status.className = "submit-status";
+      status.textContent = "Sending…";
+    }
+    if (sendBtn) sendBtn.disabled = true;
+
+    try {
+      await sendSubmission(payload);
+      closeSubmitDialog();
+      showToast("Thanks — your suggestion was recorded.");
+    } catch (err) {
+      if (status) {
+        status.className = "submit-status is-error";
+        status.textContent = err.message || "Could not send suggestion";
+      }
+    } finally {
+      if (sendBtn) sendBtn.disabled = false;
+    }
+  });
 }
 
 async function refresh() {
@@ -1102,6 +1329,7 @@ async function refresh() {
       state.stats = results[0].value;
       state.mods = state.stats.mods || [];
       applyUiConfig(state.stats.ui);
+      syncSubmissionUiVisibility();
     }
     if (results[1].status === "fulfilled") state.career = results[1].value;
     if (results[2].status === "fulfilled") {
@@ -1149,6 +1377,7 @@ async function refresh() {
 }
 
 bindFilters();
+bindSubmissionForm();
 bindMapInteractions();
 syncPanelFromHash();
 window.addEventListener("hashchange", syncPanelFromHash);
