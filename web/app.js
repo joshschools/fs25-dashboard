@@ -1,6 +1,32 @@
+const PERIOD_KEY = "fs25-current-period";
+
 const statusEl = document.getElementById("refresh-status");
 const panels = [...document.querySelectorAll("[data-panel-section]")];
 const navLinks = [...document.querySelectorAll(".nav a")];
+
+const state = {
+  stats: null,
+  career: null,
+  vehicles: [],
+  kinds: [],
+  economy: null,
+  mods: [],
+  selectedId: null,
+  /**
+   * Dedicated-server map.jpg paints the playable overview in the center half
+   * of the 512² image (decorative border around it). World ±mapSize/2 maps
+   * into that square. Image top ≈ −Z (set flipZ true if markers look mirrored).
+   * CSS scales .map-layer by 1/(1−2·mapInset) so the playable region fills
+   * the stage. Markers live in stage space (not inside the scaled layer) so
+   * they stay circular; worldToStagePercent maps world → stage %.
+   */
+  flipZ: false,
+  /** Fraction of image width/height used as empty border on each side. */
+  mapInset: 0.25,
+};
+
+const mapStages = [...document.querySelectorAll("[data-map-stage]")];
+const mapDetailEl = document.getElementById("map-detail");
 
 function money(n) {
   return new Intl.NumberFormat(undefined, {
@@ -16,6 +42,97 @@ function pct(n) {
 
 function hours(n) {
   return `${(n || 0).toFixed(1)} h`;
+}
+
+function price(n) {
+  return Math.round(n || 0).toLocaleString();
+}
+
+function escapeHtml(s) {
+  return String(s ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function hasPosition(v) {
+  return v != null && Number.isFinite(v.x) && Number.isFinite(v.z);
+}
+
+function mapSize() {
+  const n = Number(state.stats?.mapSize);
+  return Number.isFinite(n) && n > 0 ? n : 2048;
+}
+
+function fmtCoord(n) {
+  return Number.isFinite(n) ? n.toFixed(1) : "—";
+}
+
+/** World X/Z → CSS % within the full map image (including decorative border). */
+function worldToPercent(x, z) {
+  const size = mapSize();
+  const half = size / 2;
+  const inset = state.mapInset;
+  const span = 1 - 2 * inset;
+  const nx = (x + half) / size;
+  const nz = state.flipZ ? (half - z) / size : (z + half) / size;
+  return {
+    left: (inset + nx * span) * 100,
+    top: (inset + nz * span) * 100,
+  };
+}
+
+/** World X/Z → CSS % within the visible stage (playable area only). */
+function worldToStagePercent(x, z) {
+  const size = mapSize();
+  const half = size / 2;
+  const nx = (x + half) / size;
+  const nz = state.flipZ ? (half - z) / size : (z + half) / size;
+  return {
+    left: nx * 100,
+    top: nz * 100,
+  };
+}
+
+/** Map image % → world X/Z (inverse of worldToPercent). */
+function percentToWorld(leftPct, topPct) {
+  const size = mapSize();
+  const half = size / 2;
+  const inset = state.mapInset;
+  const span = 1 - 2 * inset;
+  const nx = (leftPct / 100 - inset) / span;
+  const nz = (topPct / 100 - inset) / span;
+  const x = nx * size - half;
+  const z = state.flipZ ? half - nz * size : nz * size - half;
+  return { x, z };
+}
+
+function kindMatchesFilter(kind, filter) {
+  if (filter === "all") return true;
+  return kind === filter;
+}
+
+function kindLabel(kind) {
+  const hit = state.kinds.find((k) => k.id === kind);
+  if (hit?.label) return hit.label;
+  if (!kind) return "Other";
+  return kind.charAt(0).toUpperCase() + kind.slice(1);
+}
+
+function currentKindFilter() {
+  return document.getElementById("vehicle-kind")?.value || "all";
+}
+
+function setKindFilter(kind, { syncSelect = true } = {}) {
+  const next = kind || "all";
+  if (syncSelect) {
+    const select = document.getElementById("vehicle-kind");
+    if (select) select.value = next;
+  }
+  renderKindControls();
+  renderVehicles();
+  renderMapMarkers();
 }
 
 async function getJSON(path) {
@@ -46,82 +163,550 @@ navLinks.forEach((link) => {
   });
 });
 
-function renderOverview(stats, career) {
+function renderOverview() {
+  const { stats, career } = state;
+  if (!stats || !career) return;
+
   document.getElementById("server-name").textContent = stats.name || "FS25 Server";
-  document.getElementById("server-meta").textContent =
-    `${stats.mapName || career.mapTitle || "Unknown map"} · FS ${stats.version || "?"} · ${career.saveDate || "—"}`;
+  document.getElementById("server-meta").textContent = [
+    stats.mapName || career.mapTitle || "Unknown map",
+    stats.version ? `FS ${stats.version}` : null,
+    career.saveDate || null,
+    stats.clock ? `In-game ${stats.clock}` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   const players = (stats.players || []).filter((p) => p.isUsed);
-  const statsEl = document.getElementById("overview-stats");
   const rows = [
     ["Players", `${stats.slots?.numUsed ?? 0} / ${stats.slots?.capacity ?? "?"}`],
-    ["Money", money(career.money)],
+    ["Farm money", money(career.money)],
     ["Difficulty", career.economicDifficulty || "—"],
-    ["Day", career.currentDay || "—"],
-    ["Online", players.length ? players.map((p) => p.name || "Player").join(", ") : "Nobody online"],
-    ["Mods", String(stats.mods?.length ?? 0)],
+    ["Time scale", career.timeScale ? `${career.timeScale}×` : "—"],
+    ["Online now", players.length ? players.map((p) => p.name || "Player").join(", ") : "Nobody online"],
+    ["Mods loaded", String(stats.mods?.length ?? 0)],
   ];
-  statsEl.innerHTML = rows
-    .map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`)
+  document.getElementById("overview-stats").innerHTML = rows
+    .map(([k, v]) => `<div><dt>${k}</dt><dd>${escapeHtml(String(v))}</dd></div>`)
     .join("");
 }
 
-function renderVehicles(payload) {
-  const vehicles = payload.vehicles || [];
+function filteredVehicles() {
+  const q = document.getElementById("vehicle-search").value.trim().toLowerCase();
+  const kind = currentKindFilter();
+  const sort = document.getElementById("vehicle-sort").value;
+  let list = state.vehicles.slice();
+  if (kind !== "all") list = list.filter((v) => kindMatchesFilter(v.kind, kind));
+  if (q) list = list.filter((v) => (v.searchText || "").includes(q));
+  list.sort((a, b) => {
+    if (sort === "hours") return (b.operatingHours || 0) - (a.operatingHours || 0);
+    if (sort === "damage") return (b.damage || 0) - (a.damage || 0);
+    if (sort === "brand") return (a.brand || "").localeCompare(b.brand || "") || a.name.localeCompare(b.name);
+    if (sort === "x") return (a.x ?? Infinity) - (b.x ?? Infinity);
+    if (sort === "z") return (a.z ?? Infinity) - (b.z ?? Infinity);
+    return a.name.localeCompare(b.name);
+  });
+  return list;
+}
+
+function selectVehicle(id, { scrollRow = false } = {}) {
+  state.selectedId = id || null;
+  renderMapMarkers();
+  renderMapDetail();
+  renderVehicles();
+  if (scrollRow && id) {
+    const row = document.querySelector(`#vehicle-rows tr[data-id="${CSS.escape(id)}"]`);
+    row?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }
+}
+
+function vehicleSummaryHtml(v) {
+  const fill = v.fillType
+    ? `${escapeHtml(v.fillLabel || v.fillType)} (${Math.round(v.fillLevel || 0).toLocaleString()})`
+    : "—";
+  const wear = [v.damage != null ? `Dmg ${pct(v.damage)}` : null, v.dirt != null ? `Dirt ${pct(v.dirt)}` : null]
+    .filter(Boolean)
+    .join(" · ") || "—";
+  const coords = hasPosition(v)
+    ? `X ${fmtCoord(v.x)} · Y ${fmtCoord(v.y)} · Z ${fmtCoord(v.z)}`
+    : "No position in savegame";
+  return {
+    fill,
+    wear,
+    coords,
+  };
+}
+
+function renderMapDetail() {
+  if (!mapDetailEl) return;
+  const v = state.vehicles.find((item) => item.id === state.selectedId);
+  if (!v) {
+    mapDetailEl.hidden = true;
+    mapDetailEl.innerHTML = "";
+    return;
+  }
+  const { fill, wear, coords } = vehicleSummaryHtml(v);
+  mapDetailEl.hidden = false;
+  mapDetailEl.innerHTML = `
+    <h3>${escapeHtml(v.name)}</h3>
+    <p class="sub">${escapeHtml(v.brand || "—")} · ${escapeHtml(v.kindLabel || kindLabel(v.kind))} · ${escapeHtml(v.propertyLabel || v.propertyState || "—")}</p>
+    <dl>
+      <dt>Position</dt><dd>${coords}</dd>
+      <dt>Fill</dt><dd>${fill}</dd>
+      <dt>Hours</dt><dd>${hours(v.operatingHours)}</dd>
+      <dt>Wear</dt><dd>${wear}</dd>
+    </dl>
+    <div class="map-detail-actions">
+      <button type="button" data-goto-vehicles>Open in Vehicles</button>
+      <button type="button" class="ghost" data-clear-selection>Clear</button>
+    </div>
+  `;
+  mapDetailEl.querySelector("[data-goto-vehicles]")?.addEventListener("click", () => {
+    showPanel("vehicles");
+    history.replaceState(null, "", "#vehicles");
+    selectVehicle(v.id, { scrollRow: true });
+  });
+  mapDetailEl.querySelector("[data-clear-selection]")?.addEventListener("click", () => {
+    selectVehicle(null);
+  });
+}
+
+function markerTitle(v) {
+  const pos = hasPosition(v) ? `X ${fmtCoord(v.x)}, Z ${fmtCoord(v.z)}` : "No coords";
+  return `${v.name} · ${pos}`;
+}
+
+function renderMapMarkers() {
+  const matched = new Set(filteredVehicles().map((v) => v.id));
+  const positioned = state.vehicles.filter(hasPosition);
+
+  for (const stage of mapStages) {
+    const layer = stage.querySelector("[data-map-markers]");
+    if (!layer) continue;
+    layer.innerHTML = positioned
+      .map((v) => {
+        const { left, top } = worldToStagePercent(v.x, v.z);
+        const dimmed = matched.has(v.id) ? "" : " is-dimmed";
+        const selected = v.id === state.selectedId ? " is-selected" : "";
+        return `<button type="button" class="map-marker${dimmed}${selected}"
+          data-id="${escapeHtml(v.id)}"
+          data-kind="${escapeHtml(v.kind || "other")}"
+          style="left:${left.toFixed(3)}%;top:${top.toFixed(3)}%"
+          title="${escapeHtml(markerTitle(v))}"
+          aria-label="${escapeHtml(markerTitle(v))}"></button>`;
+      })
+      .join("");
+  }
+}
+
+function renderKindControls() {
+  const active = currentKindFilter();
+  const kinds = state.kinds.length
+    ? state.kinds
+    : [...new Set(state.vehicles.map((v) => v.kind).filter(Boolean))].map((id) => ({
+        id,
+        label: kindLabel(id),
+      }));
+
+  const select = document.getElementById("vehicle-kind");
+  if (select) {
+    const options = [`<option value="all">All</option>`]
+      .concat(
+        kinds.map(
+          (k) =>
+            `<option value="${escapeHtml(k.id)}" ${k.id === active ? "selected" : ""}>${escapeHtml(k.label)}</option>`,
+        ),
+      )
+      .join("");
+    select.innerHTML = options;
+    if (![...select.options].some((o) => o.value === active)) {
+      select.value = "all";
+    } else {
+      select.value = active;
+    }
+  }
+
+  const filterNow = currentKindFilter();
+  for (const legend of document.querySelectorAll("[data-map-legend]")) {
+    const chips = kinds
+      .map((k) => {
+        const on = filterNow === k.id ? " is-active" : "";
+        return `<button type="button" class="map-legend-btn${on}" data-kind="${escapeHtml(k.id)}"
+          aria-pressed="${filterNow === k.id ? "true" : "false"}">${escapeHtml(k.label)}</button>`;
+      })
+      .join("");
+    const hint =
+      filterNow === "all"
+        ? `<p class="map-legend-hint">Click a type to filter the map and Vehicles table</p>`
+        : `<p class="map-legend-hint">Filtering · <button type="button" class="map-legend-btn is-active" data-kind="all" aria-pressed="true">Show all</button></p>`;
+    legend.innerHTML = chips + hint;
+  }
+}
+
+function refreshMapImages() {
+  const bust = Date.now();
+  for (const stage of mapStages) {
+    const img = stage.querySelector(".map-image");
+    if (img) img.src = `/api/map.jpg?t=${bust}`;
+  }
+}
+
+function stagePointerWorld(stage, clientX, clientY) {
+  const img = stage.querySelector(".map-image");
+  if (!img) return null;
+  /* Image lives in a scale(2) layer; getBoundingClientRect is the full JPEG
+     in screen space. Visible stage ≈ center half (playable inset). */
+  const rect = img.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return null;
+  const leftPct = ((clientX - rect.left) / rect.width) * 100;
+  const topPct = ((clientY - rect.top) / rect.height) * 100;
+  if (leftPct < 0 || leftPct > 100 || topPct < 0 || topPct > 100) return null;
+  const insetPct = state.mapInset * 100;
+  const inside =
+    leftPct >= insetPct &&
+    leftPct <= 100 - insetPct &&
+    topPct >= insetPct &&
+    topPct <= 100 - insetPct;
+  return { ...percentToWorld(leftPct, topPct), inside };
+}
+
+function bindMapInteractions() {
+  for (const stage of mapStages) {
+    const tooltip = stage.querySelector("[data-map-tooltip]");
+    const coordsEl = stage.closest(".map-wrap")?.querySelector("[data-map-coords]");
+    const markers = stage.querySelector("[data-map-markers]");
+
+    stage.addEventListener("mousemove", (e) => {
+      const world = stagePointerWorld(stage, e.clientX, e.clientY);
+      if (coordsEl) {
+        if (!world) {
+          coordsEl.textContent = "Hover map for world X / Z";
+        } else if (!world.inside) {
+          coordsEl.textContent = "Outside playable map";
+        } else {
+          coordsEl.textContent =
+            `Cursor X ${fmtCoord(world.x)} · Z ${fmtCoord(world.z)} · map ${mapSize()}`;
+        }
+      }
+    });
+
+    stage.addEventListener("mouseleave", () => {
+      if (coordsEl) coordsEl.textContent = "Hover map for world X / Z";
+      if (tooltip) {
+        tooltip.hidden = true;
+        tooltip.innerHTML = "";
+      }
+    });
+
+    markers?.addEventListener("pointerover", (e) => {
+      const btn = e.target.closest(".map-marker");
+      if (!btn || !tooltip) return;
+      const v = state.vehicles.find((item) => item.id === btn.dataset.id);
+      if (!v) return;
+      tooltip.hidden = false;
+      tooltip.innerHTML = `<strong>${escapeHtml(v.name)}</strong>
+        <p class="sub">${escapeHtml(v.kindLabel || kindLabel(v.kind))}${v.brand ? ` · ${escapeHtml(v.brand)}` : ""}</p>
+        <p class="sub">${hasPosition(v) ? `X ${fmtCoord(v.x)} · Y ${fmtCoord(v.y)} · Z ${fmtCoord(v.z)}` : "No position"}</p>`;
+      /* Tooltip sits outside the scaled layer — position vs visible stage. */
+      const rect = stage.getBoundingClientRect();
+      const left = ((e.clientX - rect.left) / rect.width) * 100;
+      const top = ((e.clientY - rect.top) / rect.height) * 100;
+      tooltip.style.left = `${Math.min(left, 72)}%`;
+      tooltip.style.top = `${Math.min(top, 78)}%`;
+    });
+
+    markers?.addEventListener("pointerout", (e) => {
+      if (!tooltip) return;
+      if (e.relatedTarget && markers.contains(e.relatedTarget)) return;
+      tooltip.hidden = true;
+      tooltip.innerHTML = "";
+    });
+
+    markers?.addEventListener("click", (e) => {
+      const btn = e.target.closest(".map-marker");
+      if (!btn) return;
+      e.stopPropagation();
+      selectVehicle(btn.dataset.id === state.selectedId ? null : btn.dataset.id);
+    });
+
+    stage.addEventListener("click", (e) => {
+      if (e.target.closest(".map-marker")) return;
+      selectVehicle(null);
+    });
+  }
+}
+
+function renderVehicles() {
+  const list = filteredVehicles();
+  const withPos = list.filter(hasPosition).length;
   document.getElementById("vehicle-count").textContent =
-    `${payload.count ?? vehicles.length} vehicles / attachments`;
+    `${list.length} shown · ${state.vehicles.length} total · ${withPos} on map`;
   const tbody = document.getElementById("vehicle-rows");
-  tbody.innerHTML = vehicles
-    .slice()
-    .sort((a, b) => a.name.localeCompare(b.name))
+  const empty = document.getElementById("vehicle-empty");
+  empty.hidden = list.length > 0;
+  tbody.innerHTML = list
     .map((v) => {
-      const fill = v.fillType
-        ? `${v.fillType} (${Math.round(v.fillLevel || 0)})`
-        : "—";
-      return `<tr>
-        <td>${escapeHtml(v.name)}</td>
-        <td>${escapeHtml(fill)}</td>
+      const { fill, wear } = vehicleSummaryHtml(v);
+      const coords = hasPosition(v)
+        ? `<span class="coord-cell">${fmtCoord(v.x)}, ${fmtCoord(v.z)}</span>`
+        : `<span class="coord-cell missing">—</span>`;
+      const selected = v.id === state.selectedId ? " is-selected" : "";
+      return `<tr class="${selected.trim()}" data-id="${escapeHtml(v.id)}" tabindex="0">
+        <td>
+          <strong>${escapeHtml(v.name)}</strong>
+          <div class="sub">${escapeHtml(v.kindLabel || kindLabel(v.kind))}</div>
+        </td>
+        <td>${escapeHtml(v.brand || "—")}</td>
+        <td>${fill}</td>
         <td>${hours(v.operatingHours)}</td>
-        <td>${pct(v.damage)}</td>
-        <td>${pct(v.dirt)}</td>
-        <td>${escapeHtml(v.propertyState || "—")}</td>
+        <td>${wear}</td>
+        <td>${coords}</td>
+        <td>${escapeHtml(v.propertyLabel || v.propertyState || "—")}</td>
       </tr>`;
     })
     .join("");
 }
 
-function renderEconomy(economy) {
-  const items = (economy.fillTypes || [])
-    .filter((f) => f.latestPrice > 0)
-    .sort((a, b) => a.name.localeCompare(b.name));
-  document.getElementById("economy-rows").innerHTML = items
-    .map((f) => `<tr>
-      <td>${escapeHtml(f.name)}</td>
-      <td>${Math.round(f.latestPrice)}</td>
-      <td>${f.totalAmount ? Math.round(f.totalAmount).toLocaleString() : "—"}</td>
-    </tr>`)
+function currentPeriodId() {
+  const saved = localStorage.getItem(PERIOD_KEY);
+  const periods = state.economy?.periods || [];
+  if (saved && periods.some((p) => p.id === saved)) return saved;
+  return periods[0]?.id || "EARLY_SPRING";
+}
+
+function periodIndex(id) {
+  return (state.economy?.periods || []).findIndex((p) => p.id === id);
+}
+
+function enrichCrop(crop, nowIdx) {
+  const history = crop.history || [];
+  const present = history[nowIdx] || history[0];
+  const past = history.slice(0, nowIdx);
+  const future = history.slice(nowIdx + 1);
+  const next = future[0] || null;
+  const peakAhead = future.reduce(
+    (best, p) => (!best || p.price > best.price ? p : best),
+    null,
+  );
+  const deltaNext = next ? next.price - (present?.price || 0) : 0;
+  return { ...crop, present, past, future, next, peakAhead, deltaNext };
+}
+
+function filteredCrops() {
+  if (!state.economy) return [];
+  const q = document.getElementById("economy-search").value.trim().toLowerCase();
+  const filter = document.getElementById("economy-filter").value;
+  const sort = document.getElementById("economy-sort").value;
+  const nowIdx = Math.max(0, periodIndex(currentPeriodId()));
+  let list = state.economy.fillTypes.map((c) => enrichCrop(c, nowIdx));
+
+  if (q) list = list.filter((c) => (c.searchText || "").includes(q));
+  if (filter === "stocked") list = list.filter((c) => (c.totalAmount || 0) > 0);
+  if (filter === "rising") list = list.filter((c) => c.deltaNext > 0);
+  if (filter === "falling") list = list.filter((c) => c.deltaNext < 0);
+  if (filter === "peak-soon") {
+    list = list.filter(
+      (c) => c.peakAhead && c.present && c.peakAhead.price > c.present.price,
+    );
+  }
+
+  list.sort((a, b) => {
+    if (sort === "now") return (b.present?.price || 0) - (a.present?.price || 0);
+    if (sort === "next") return (b.next?.price || 0) - (a.next?.price || 0);
+    if (sort === "best") return (b.maxPrice || 0) - (a.maxPrice || 0);
+    if (sort === "stock") return (b.totalAmount || 0) - (a.totalAmount || 0);
+    if (sort === "delta") return (b.deltaNext || 0) - (a.deltaNext || 0);
+    return a.name.localeCompare(b.name);
+  });
+  return list;
+}
+
+function sparkline(crop, nowIdx) {
+  const max = Math.max(...crop.history.map((h) => h.price), 1);
+  return crop.history
+    .map((h) => {
+      const height = Math.max(8, Math.round((h.price / max) * 100));
+      let cls = "bar";
+      if (h.index < nowIdx) cls += " past";
+      else if (h.index === nowIdx) cls += " now";
+      else cls += " future";
+      if (h.period === crop.bestPeriod?.period) cls += " best";
+      return `<span class="${cls}" style="--h:${height}%" title="${escapeHtml(h.label)}: ${price(h.price)}"></span>`;
+    })
     .join("");
 }
 
-function renderMods(stats) {
-  const mods = stats.mods || [];
-  document.getElementById("mod-list").innerHTML = mods
-    .map((m) => `<li>
-      <div>
-        <strong>${escapeHtml(m.title || m.name)}</strong>
-        <br /><small>${escapeHtml(m.author || "unknown")} · ${escapeHtml(m.version || "")}</small>
-      </div>
-      <small>${escapeHtml(m.name)}</small>
-    </li>`)
+function renderEconomyControls() {
+  const select = document.getElementById("economy-period");
+  const periods = state.economy?.periods || [];
+  const current = currentPeriodId();
+  select.innerHTML = periods
+    .map(
+      (p) =>
+        `<option value="${escapeHtml(p.id)}" ${p.id === current ? "selected" : ""}>${escapeHtml(p.label)}</option>`,
+    )
+    .join("");
+  const label = periods.find((p) => p.id === current)?.label || current;
+  document.getElementById("period-hint").textContent =
+    `Treating ${label} as “now”. Past periods are earlier in the year; future periods are still ahead.`;
+  document.getElementById("economy-note").textContent =
+    state.economy?.note || "Seasonal sell prices across the year.";
+}
+
+function renderEconomy() {
+  if (!state.economy) return;
+  renderEconomyControls();
+  const list = filteredCrops();
+  const nowIdx = Math.max(0, periodIndex(currentPeriodId()));
+  const root = document.getElementById("economy-list");
+  const empty = document.getElementById("economy-empty");
+  empty.hidden = list.length > 0;
+
+  root.innerHTML = list
+    .map((crop) => {
+      const delta = crop.deltaNext;
+      const deltaCls = delta > 0 ? "up" : delta < 0 ? "down" : "flat";
+      const deltaText =
+        crop.next == null
+          ? "End of year"
+          : `${delta > 0 ? "+" : ""}${price(delta)} next (${escapeHtml(crop.next.label)})`;
+      const stock =
+        crop.totalAmount > 0
+          ? `${Math.round(crop.totalAmount).toLocaleString()} stored`
+          : "Nothing stored";
+      const pastAvg =
+        crop.past.length > 0
+          ? Math.round(crop.past.reduce((s, p) => s + p.price, 0) / crop.past.length)
+          : null;
+      const futureBest = crop.peakAhead
+        ? `${price(crop.peakAhead.price)} in ${crop.peakAhead.label}`
+        : "—";
+
+      return `<article class="crop-card">
+        <header class="crop-head">
+          <div>
+            <h3>${escapeHtml(crop.name)}</h3>
+            <p class="sub">${escapeHtml(stock)} · Year range ${price(crop.minPrice)}–${price(crop.maxPrice)}</p>
+          </div>
+          <div class="crop-now">
+            <span class="eyebrow">Now</span>
+            <strong>${price(crop.present?.price)}</strong>
+            <span class="sub">${escapeHtml(crop.present?.label || "")}</span>
+          </div>
+        </header>
+        <div class="price-strip">
+          <div>
+            <span class="eyebrow">Past</span>
+            <strong>${pastAvg == null ? "—" : price(pastAvg)}</strong>
+            <span class="sub">${crop.past.length ? `avg of ${crop.past.length}` : "Start of year"}</span>
+          </div>
+          <div>
+            <span class="eyebrow">Present</span>
+            <strong>${price(crop.present?.price)}</strong>
+            <span class="sub">${escapeHtml(crop.present?.label || "")}</span>
+          </div>
+          <div>
+            <span class="eyebrow">Next</span>
+            <strong class="${deltaCls}">${crop.next ? price(crop.next.price) : "—"}</strong>
+            <span class="sub ${deltaCls}">${deltaText}</span>
+          </div>
+          <div>
+            <span class="eyebrow">Best ahead</span>
+            <strong>${escapeHtml(futureBest)}</strong>
+            <span class="sub">Peak later this year</span>
+          </div>
+        </div>
+        <div class="spark" aria-hidden="true">${sparkline(crop, nowIdx)}</div>
+        <details class="crop-details">
+          <summary>Full year prices</summary>
+          <ol class="period-list">
+            ${crop.history
+              .map((h) => {
+                let when = "future";
+                if (h.index < nowIdx) when = "past";
+                if (h.index === nowIdx) when = "now";
+                return `<li class="${when}">
+                  <span>${escapeHtml(h.label)}</span>
+                  <span>${price(h.price)}</span>
+                  <span class="tag">${when}</span>
+                </li>`;
+              })
+              .join("")}
+          </ol>
+        </details>
+      </article>`;
+    })
     .join("");
 }
 
-function escapeHtml(s) {
-  return String(s)
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
+function filteredMods() {
+  const q = document.getElementById("mod-search").value.trim().toLowerCase();
+  let list = state.mods.slice();
+  if (q) list = list.filter((m) => (m.searchText || "").includes(q));
+  return list.sort((a, b) => (a.title || a.name).localeCompare(b.title || b.name));
+}
+
+function renderMods() {
+  const list = filteredMods();
+  document.getElementById("mod-empty").hidden = list.length > 0;
+  document.getElementById("mod-list").innerHTML = list
+    .map(
+      (m) => `<li>
+        <div>
+          <strong>${escapeHtml(m.title || m.name)}</strong>
+          <br /><small>${escapeHtml(m.author || "unknown")} · ${escapeHtml(m.version || "")}</small>
+        </div>
+        <small>${escapeHtml(m.name)}</small>
+      </li>`,
+    )
+    .join("");
+}
+
+function bindFilters() {
+  const rerenderVehicles = () => {
+    renderVehicles();
+    renderMapMarkers();
+    renderKindControls();
+  };
+  const rerenderEconomy = () => renderEconomy();
+  const rerenderMods = () => renderMods();
+
+  document.getElementById("vehicle-search").addEventListener("input", rerenderVehicles);
+  document.getElementById("vehicle-kind").addEventListener("change", (e) => {
+    setKindFilter(e.target.value, { syncSelect: false });
+  });
+  document.getElementById("vehicle-sort").addEventListener("change", rerenderVehicles);
+
+  document.getElementById("vehicle-rows").addEventListener("click", (e) => {
+    const row = e.target.closest("tr[data-id]");
+    if (!row) return;
+    selectVehicle(row.dataset.id === state.selectedId ? null : row.dataset.id);
+  });
+  document.getElementById("vehicle-rows").addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    const row = e.target.closest("tr[data-id]");
+    if (!row) return;
+    e.preventDefault();
+    selectVehicle(row.dataset.id === state.selectedId ? null : row.dataset.id);
+  });
+
+  document.addEventListener("click", (e) => {
+    const btn = e.target.closest(".map-legend-btn[data-kind]");
+    if (!btn) return;
+    const kind = btn.dataset.kind;
+    const next = kind === currentKindFilter() ? "all" : kind;
+    setKindFilter(next);
+  });
+
+  document.getElementById("economy-search").addEventListener("input", rerenderEconomy);
+  document.getElementById("economy-filter").addEventListener("change", rerenderEconomy);
+  document.getElementById("economy-sort").addEventListener("change", rerenderEconomy);
+  document.getElementById("economy-period").addEventListener("change", (e) => {
+    localStorage.setItem(PERIOD_KEY, e.target.value);
+    renderEconomy();
+  });
+
+  document.getElementById("mod-search").addEventListener("input", rerenderMods);
 }
 
 async function refresh() {
@@ -133,18 +718,33 @@ async function refresh() {
       getJSON("/api/vehicles"),
       getJSON("/api/economy"),
     ]);
-    renderOverview(stats, career);
-    renderVehicles(vehicles);
-    renderEconomy(economy);
-    renderMods(stats);
-    const map = document.getElementById("map-image");
-    map.src = `/api/map.jpg?t=${Date.now()}`;
+    state.stats = stats;
+    state.career = career;
+    state.vehicles = vehicles.vehicles || [];
+    state.kinds = vehicles.kinds || [];
+    state.economy = economy;
+    state.mods = stats.mods || [];
+
+    if (state.selectedId && !state.vehicles.some((v) => v.id === state.selectedId)) {
+      state.selectedId = null;
+    }
+
+    renderOverview();
+    renderKindControls();
+    renderVehicles();
+    renderMapMarkers();
+    renderMapDetail();
+    renderEconomy();
+    renderMods();
+    refreshMapImages();
     statusEl.textContent = `Updated ${new Date().toLocaleTimeString()}`;
   } catch (err) {
     statusEl.textContent = `Error: ${err.message}`;
   }
 }
 
+bindFilters();
+bindMapInteractions();
 const initial = (location.hash || "#overview").slice(1);
 showPanel(["overview", "vehicles", "economy", "mods"].includes(initial) ? initial : "overview");
 refresh();

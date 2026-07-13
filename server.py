@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import threading
 import time
 import xml.etree.ElementTree as ET
@@ -17,6 +18,21 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 log = logging.getLogger("fs25-dashboard")
+
+
+def load_dotenv(path: Path) -> None:
+    """Load KEY=VALUE pairs from a .env file without overriding existing env."""
+    if not path.is_file():
+        return
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key = key.strip()
+        value = value.strip().strip("'").strip('"')
+        if key and key not in os.environ:
+            os.environ[key] = value
 
 
 def env(name: str, default: str | None = None) -> str | None:
@@ -103,11 +119,370 @@ def _i(text: str | None) -> int:
         return 0
 
 
-def display_name(filename: str) -> str:
-    base = Path(filename).name
-    if base.endswith(".xml"):
-        base = base[:-4]
-    return base or filename
+PERIODS = [
+    "EARLY_SPRING",
+    "MID_SPRING",
+    "LATE_SPRING",
+    "EARLY_SUMMER",
+    "MID_SUMMER",
+    "LATE_SUMMER",
+    "EARLY_AUTUMN",
+    "MID_AUTUMN",
+    "LATE_AUTUMN",
+    "EARLY_WINTER",
+    "MID_WINTER",
+    "LATE_WINTER",
+]
+
+PERIOD_LABELS = {
+    "EARLY_SPRING": "Early Spring",
+    "MID_SPRING": "Mid Spring",
+    "LATE_SPRING": "Late Spring",
+    "EARLY_SUMMER": "Early Summer",
+    "MID_SUMMER": "Mid Summer",
+    "LATE_SUMMER": "Late Summer",
+    "EARLY_AUTUMN": "Early Autumn",
+    "MID_AUTUMN": "Mid Autumn",
+    "LATE_AUTUMN": "Late Autumn",
+    "EARLY_WINTER": "Early Winter",
+    "MID_WINTER": "Mid Winter",
+    "LATE_WINTER": "Late Winter",
+}
+
+BRAND_LABELS = {
+    "johnDeere": "John Deere",
+    "caseIH": "Case IH",
+    "poettinger": "Pöttinger",
+    "vaderstad": "Väderstad",
+    "bigBagPallet": "Big Bag",
+    "liquidTank": "Liquid Tank",
+    "jungheinrich": "Jungheinrich",
+    "farmtech": "Farmtech",
+    "brantner": "Brantner",
+    "krampe": "Krampe",
+    "amazone": "Amazone",
+    "claas": "Claas",
+    "krone": "Krone",
+    "albutt": "Albutt",
+    "agriSpread": "Agri-Spread",
+    "canAm": "Can-Am",
+    "jcb": "JCB",
+    "abi": "ABI",
+    "pioneer": "Pioneer",
+}
+
+# Stable filter keys → UI labels. Order is legend / select preference.
+KIND_LABELS: dict[str, str] = {
+    "tractor": "Tractor",
+    "harvester": "Harvester",
+    "header": "Header",
+    "trailer": "Trailer",
+    "frontloader": "Frontloader",
+    "forklift": "Forklift",
+    "tool": "Tool / implement",
+    "baler": "Baler",
+    "spreader": "Spreader",
+    "utility": "Utility vehicle",
+    "bike": "Bike",
+    "fertilizer": "Fertilizer",
+    "herbicide": "Herbicide",
+    "lime": "Lime",
+    "seed": "Seed",
+    "bigbag": "Big bag",
+    "pallet": "Pallet",
+    "mod": "Mod",
+    "vehicle": "Vehicle",
+    "object": "Object",
+    "other": "Other",
+}
+
+# (kind, substrings matched against lowercased path). First match wins.
+_KIND_PATH_RULES: list[tuple[str, tuple[str, ...]]] = [
+    ("header", ("header", "cornheader")),
+    ("frontloader", ("frontloader", "palletfork", "wheelloader", "skidsteer", "telehandler")),
+    ("forklift", ("forklift", "jungheinrich", "/efg")),
+    ("baler", ("baler", "bigpack", "squarebaler", "roundbaler")),
+    ("spreader", ("spreader", "agrispread", "manurespreader", "slurrytank", "slurryspreader")),
+    ("harvester", ("harvester", "combine", "colossus")),
+    ("bike", ("/bike", "dirtBike", "exc", "motorcycle")),
+    ("utility", ("gator", "outlander", "ranger", "canam", "utv", "atv", "quadbike")),
+    (
+        "trailer",
+        (
+            "trailer",
+            "tipper",
+            "augerwagon",
+            "lowloader",
+            "semitrailer",
+            "dolly",
+            "watertrailer",
+            "liquidtrailer",
+            "mobiletank",
+            "hooklift",
+        ),
+    ),
+    (
+        "tool",
+        (
+            "cultivat",
+            "plow",
+            "plough",
+            "harrow",
+            "roller",
+            "seeder",
+            "planter",
+            "sower",
+            "mower",
+            "tedder",
+            "rake",
+            "rotocare",
+            "rexius",
+            "citan",
+            "sprayer",
+            "subsoiler",
+            "powerharrow",
+            "cleaningcart",
+            "weeder",
+            "mulcher",
+            "topper",
+            "haulm",
+        ),
+    ),
+    (
+        "tractor",
+        (
+            "tractor",
+            "fastrac",
+            "/puma",
+            "xerion",
+            "magnum",
+            "optum",
+            "quadtrac",
+            "steiger",
+            "t7",
+            "t8",
+            "6r",
+            "7r",
+            "8r",
+            "9r",
+            "4640",
+            "roundfender",
+            "lizard_mt",
+            "/lizard_mt",
+        ),
+    ),
+]
+
+_OBJECT_KIND_RULES: list[tuple[str, tuple[str, ...]]] = [
+    ("fertilizer", ("fertilizer",)),
+    ("herbicide", ("herbicide",)),
+    ("lime", ("lime",)),
+    ("seed", ("seed", "pioneer", "seeds")),
+    ("bigbag", ("bigbag", "bigbagpallet")),
+    ("pallet", ("pallet", "liquidtank")),
+]
+
+
+def humanize_id(value: str) -> str:
+    """Turn WHEAT / frontloaderPalletFork / FS25_Foo into readable labels."""
+    if not value:
+        return ""
+    s = value
+    if s.startswith("$moddir$"):
+        s = s[len("$moddir$") :]
+    s = s.replace("\\", "/").split("/")[-1]
+    if s.endswith(".xml"):
+        s = s[:-4]
+    if s in BRAND_LABELS:
+        return BRAND_LABELS[s]
+    if s in PERIOD_LABELS:
+        return PERIOD_LABELS[s]
+    # SCREAMING_SNAKE
+    if "_" in s and s.upper() == s:
+        return " ".join(p.capitalize() for p in s.split("_") if p)
+    # ALLCAPS token (WHEAT, HERBICIDE)
+    if s.isupper():
+        return s.capitalize()
+    # plain lowercase brand/token
+    if s.islower() and s.isalpha():
+        return s.capitalize()
+    if "_" in s:
+        parts = []
+        for p in s.split("_"):
+            if not p:
+                continue
+            if p.upper() == p and len(p) <= 4:
+                parts.append(p)
+            else:
+                parts.append(p[:1].upper() + p[1:])
+        return " ".join(parts).replace("Fs25 ", "").replace("FS25 ", "")
+    # camelCase / PascalCase / alnum model codes
+    spaced = re.sub(r"([a-z])([A-Z])", r"\1 \2", s)
+    spaced = re.sub(r"([A-Za-z])(\d)", r"\1 \2", spaced)
+    spaced = re.sub(r"(\d)([A-Za-z])", r"\1 \2", spaced)
+    spaced = spaced.strip()
+    if spaced:
+        spaced = spaced[0].upper() + spaced[1:]
+    return spaced
+
+
+def day_clock(day_time_ms: str | None) -> str | None:
+    """Convert FS dayTime milliseconds-since-midnight to HH:MM."""
+    if not day_time_ms:
+        return None
+    try:
+        ms = int(float(day_time_ms))
+    except ValueError:
+        return None
+    total_sec = (ms // 1000) % (24 * 3600)
+    hours = total_sec // 3600
+    minutes = (total_sec % 3600) // 60
+    return f"{hours:02d}:{minutes:02d}"
+
+
+def _match_kind(haystack: str, rules: list[tuple[str, tuple[str, ...]]]) -> str | None:
+    for kind, needles in rules:
+        if any(n in haystack for n in needles):
+            return kind
+    return None
+
+
+# Explicit stems / path fragments for this farm + common FS25 stock (checked first).
+_KIND_STEM_HINTS: dict[str, str] = {
+    "puma": "tractor",
+    "xerion12": "tractor",
+    "xerion": "tractor",
+    "fastracicon8000": "tractor",
+    "fastrac": "tractor",
+    "jd_4640": "tractor",
+    "johndeere110_120_roundfender": "tractor",
+    "lizard_mt": "tractor",
+    "tr34090": "trailer",
+    "hp20": "trailer",
+    "dpw1800": "trailer",
+    "watertrailer550": "trailer",
+    "liquidtrailer": "trailer",
+    "mobiletank": "trailer",
+    "frontloader683r": "frontloader",
+    "frontloaderpalletfork": "frontloader",
+    "efgs50s": "forklift",
+    "bigpack1290hdpvc": "baler",
+    "as2100": "spreader",
+    "rotocarev12400": "tool",
+    "rexius1230": "tool",
+    "citan15001c": "tool",
+    "cleaningcart": "tool",
+    "colossus9000": "harvester",
+    "titancornheaderunreal": "header",
+    "titanheaderunreal": "header",
+    "gator2x4": "utility",
+    "outlandermax": "utility",
+    "bike": "bike",
+    "lizard_350_excf": "bike",
+    "herbicidetank": "herbicide",
+    "bigbagpallet_fertilizer": "fertilizer",
+    "bigbagpallet_lime": "lime",
+    "pioneerpallet": "seed",
+}
+
+
+def classify_asset_kind(filename: str, fill_type: str = "") -> str:
+    """Infer a human-useful equipment kind from path / fill evidence."""
+    raw = filename or ""
+    path = raw.replace("\\", "/").lower()
+    fill = (fill_type or "").lower()
+    stem = Path(path).stem.lower()
+    hay = f"{path} {stem}"
+
+    is_mod = path.startswith("$moddir$")
+    is_pdlc = path.startswith("$pdlcdir$")
+    parts = path.split("/")
+
+    # Fill-backed supplies only for placeables (not spreaders that carry fertilizer).
+    is_placeable = (
+        "data/objects/" in path
+        or "/objects/" in path
+        or "bigbag" in path
+        or "/pallets/" in path
+    )
+    if is_placeable and fill in {"fertilizer", "herbicide", "lime", "seeds", "seed"}:
+        return "seed" if fill.startswith("seed") else fill
+
+    if stem in _KIND_STEM_HINTS:
+        return _KIND_STEM_HINTS[stem]
+
+    # Placeable objects / bags
+    if is_placeable:
+        obj = _match_kind(hay, _OBJECT_KIND_RULES)
+        if obj:
+            return obj
+        return "object"
+
+    # Path heuristics for vehicles, mods, and DLC
+    matched = _match_kind(hay, _KIND_PATH_RULES)
+    if matched:
+        return matched
+
+    if is_mod:
+        return "mod"
+    if is_pdlc and len(parts) >= 3 and parts[1] == "vehicles":
+        return "vehicle"
+    if len(parts) >= 3 and parts[0] == "data" and parts[1] == "vehicles":
+        return "vehicle"
+    return "other"
+
+
+def vehicle_meta(filename: str, fill_type: str = "") -> dict[str, str]:
+    raw = filename or ""
+    is_mod = raw.startswith("$moddir$")
+    is_pdlc = raw.startswith("$pdlcdir$")
+    parts = raw.replace("\\", "/").split("/")
+    brand = ""
+
+    if is_mod:
+        # $moddir$FS25_Some_Mod/… → brand from mod folder title
+        mod_folder = parts[0][len("$moddir$") :] if parts else ""
+        brand = humanize_id(mod_folder) or "Mod"
+    elif is_pdlc:
+        # $pdlcdir$pack/vehicles/brand/model/…
+        if len(parts) >= 4 and parts[1] == "vehicles":
+            brand = humanize_id(parts[2])
+        else:
+            brand = humanize_id(parts[0][len("$pdlcdir$") :] if parts else "") or "DLC"
+    elif len(parts) >= 3 and parts[0] == "data":
+        if parts[1] == "vehicles":
+            brand = humanize_id(parts[2])
+        elif parts[1] == "objects":
+            if parts[2] == "pallets" and len(parts) >= 4:
+                brand = humanize_id(parts[3])
+            else:
+                brand = humanize_id(parts[2])
+        elif len(parts) > 2:
+            brand = humanize_id(parts[2])
+
+    kind = classify_asset_kind(raw, fill_type)
+    kind_label = KIND_LABELS.get(kind, humanize_id(kind) or kind)
+    name = humanize_id(Path(raw).name)
+    path_l = raw.replace("\\", "/").lower()
+    if kind == "fertilizer":
+        name = "Fertilizer big bag" if "bigbag" in path_l else "Fertilizer"
+    elif kind == "lime":
+        name = "Lime big bag" if "bigbag" in path_l else "Lime"
+    elif kind == "herbicide":
+        name = "Herbicide tank" if "tank" in path_l else "Herbicide"
+    elif kind == "seed":
+        name = "Seed pallet"
+    return {
+        "name": name,
+        "brand": brand,
+        "kind": kind,
+        "kindLabel": kind_label,
+        "searchText": " ".join(
+            x
+            for x in [name, brand, kind, kind_label, humanize_id(raw), raw, fill_type]
+            if x
+        ).lower(),
+    }
 
 
 def parse_stats(data: bytes) -> dict[str, Any]:
@@ -126,21 +501,26 @@ def parse_stats(data: bytes) -> dict[str, Any]:
     mods = []
     mods_el = root.find("Mods")
     for m in mods_el.findall("Mod") if mods_el is not None else []:
+        title = (m.text or "").strip()
+        name = m.get("name") or ""
         mods.append(
             {
-                "name": m.get("name") or "",
+                "name": name,
                 "author": m.get("author") or "",
                 "version": m.get("version") or "",
-                "title": (m.text or "").strip(),
+                "title": title or humanize_id(name),
+                "searchText": f"{title} {name} {m.get('author') or ''}".lower(),
             }
         )
+    day_time = root.get("dayTime")
     return {
         "game": root.get("game"),
         "version": root.get("version"),
         "name": root.get("name"),
         "mapName": root.get("mapName"),
         "mapSize": root.get("mapSize"),
-        "dayTime": root.get("dayTime"),
+        "dayTime": day_time,
+        "clock": day_clock(day_time),
         "slots": {
             "capacity": _i(slots.get("capacity") if slots is not None else None),
             "numUsed": _i(slots.get("numUsed") if slots is not None else None),
@@ -160,10 +540,15 @@ def parse_career(data: bytes) -> dict[str, Any]:
         "mapTitle": (settings.findtext("mapTitle") if settings is not None else None),
         "saveDate": (settings.findtext("saveDate") if settings is not None else None),
         "money": _f(statistics.findtext("money") if statistics is not None else None),
+        "playTimeHours": _f(statistics.findtext("playTime") if statistics is not None else None),
         "economicDifficulty": (
             settings.findtext("economicDifficulty") if settings is not None else None
         ),
         "timeScale": _f(settings.findtext("timeScale") if settings is not None else None),
+        "plannedDaysPerPeriod": _i(
+            settings.findtext("plannedDaysPerPeriod") if settings is not None else None
+        ),
+        "growthMode": _i(settings.findtext("growthMode") if settings is not None else None),
         "currentDay": _i(environment.findtext("currentDay") if environment is not None else None),
     }
 
@@ -173,15 +558,42 @@ def parse_vehicles(data: bytes) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for v in root.findall("vehicle"):
         filename = v.get("filename") or ""
+        fill_type = ""
+        fill_level = 0.0
+        fill_unit = v.find("fillUnit")
+        if fill_unit is not None:
+            unit = fill_unit.find("unit")
+            if unit is not None:
+                fill_type = unit.get("fillType") or ""
+                fill_level = _f(unit.get("fillLevel"))
+        meta = vehicle_meta(filename, fill_type)
+        fill_label = humanize_id(fill_type) if fill_type else ""
         item: dict[str, Any] = {
             "id": v.get("uniqueId") or "",
-            "name": display_name(filename),
+            "name": meta["name"],
+            "brand": meta["brand"],
+            "kind": meta["kind"],
+            "kindLabel": meta["kindLabel"],
             "filename": filename,
             "ageDays": _f(v.get("age")),
             "price": _f(v.get("price")),
             "farmId": v.get("farmId") or "",
             "propertyState": v.get("propertyState") or "",
+            "propertyLabel": humanize_id(v.get("propertyState") or "") or "—",
             "operatingHours": _f(v.get("operatingTime")) / 3600.0,
+            "fillType": fill_type,
+            "fillLabel": fill_label,
+            "fillLevel": fill_level,
+            "searchText": " ".join(
+                x
+                for x in [
+                    meta["searchText"],
+                    fill_type,
+                    fill_label,
+                    v.get("propertyState") or "",
+                ]
+                if x
+            ).lower(),
         }
         wearable = v.find("wearable")
         if wearable is not None:
@@ -191,12 +603,6 @@ def parse_vehicles(data: bytes) -> list[dict[str, Any]]:
             dirt = washable.find("dirtNode")
             if dirt is not None:
                 item["dirt"] = _f(dirt.get("amount"))
-        fill_unit = v.find("fillUnit")
-        if fill_unit is not None:
-            unit = fill_unit.find("unit")
-            if unit is not None:
-                item["fillType"] = unit.get("fillType") or ""
-                item["fillLevel"] = _f(unit.get("fillLevel"))
         component = v.find("component")
         if component is not None and component.get("position"):
             parts = component.get("position", "").split()
@@ -213,23 +619,52 @@ def parse_economy(data: bytes) -> dict[str, Any]:
         name = ft.get("fillType") or ""
         if not name or name == "UNKNOWN":
             continue
-        history = []
-        latest = 0.0
+        by_period: dict[str, float] = {}
         hist = ft.find("history")
         if hist is not None:
             for period in hist.findall("period"):
-                price = _f(period.text)
-                history.append({"period": period.get("period") or "", "price": price})
-                latest = price
+                key = period.get("period") or ""
+                if key:
+                    by_period[key] = _f(period.text)
+        history = []
+        prices = []
+        for idx, key in enumerate(PERIODS):
+            price = by_period.get(key, 0.0)
+            history.append(
+                {
+                    "period": key,
+                    "label": PERIOD_LABELS[key],
+                    "index": idx,
+                    "price": price,
+                }
+            )
+            if price > 0:
+                prices.append(price)
+        if not prices:
+            continue
+        best = max(history, key=lambda h: h["price"])
+        worst = min((h for h in history if h["price"] > 0), key=lambda h: h["price"])
         fill_types.append(
             {
-                "name": name,
+                "id": name,
+                "name": humanize_id(name),
                 "totalAmount": _f(ft.get("totalAmount")),
                 "history": history,
-                "latestPrice": latest,
+                "bestPeriod": best,
+                "worstPeriod": worst,
+                "minPrice": min(prices),
+                "maxPrice": max(prices),
+                "searchText": f"{humanize_id(name)} {name}".lower(),
             }
         )
-    return {"fillTypes": fill_types}
+    return {
+        "periods": [{"id": p, "label": PERIOD_LABELS[p], "index": i} for i, p in enumerate(PERIODS)],
+        "fillTypes": fill_types,
+        "note": (
+            "Seasonal sell-price curve from the dedicated-server economy feed. "
+            "The Web API does not expose the current in-game period — set it in the UI."
+        ),
+    }
 
 
 class App:
@@ -300,7 +735,16 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                 if path == "/api/vehicles":
                     data = app.cached("vehicles", lambda: app.client.savegame("vehicles"))
                     vehicles = parse_vehicles(data)
-                    self._json(200, {"vehicles": vehicles, "count": len(vehicles)})
+                    present = {v["kind"] for v in vehicles}
+                    kinds = [
+                        {"id": kid, "label": label}
+                        for kid, label in KIND_LABELS.items()
+                        if kid in present
+                    ]
+                    self._json(
+                        200,
+                        {"vehicles": vehicles, "count": len(vehicles), "kinds": kinds},
+                    )
                     return
                 if path == "/api/economy":
                     data = app.cached("economy", lambda: app.client.savegame("economy"))
@@ -331,7 +775,8 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                     ".png": "image/png",
                     ".jpg": "image/jpeg",
                 }.get(file_path.suffix.lower(), "application/octet-stream")
-                self._send(200, data, ct, cache_control="public, max-age=60")
+                cache = "no-cache" if file_path.suffix.lower() in {".html", ".js", ".css"} else "public, max-age=60"
+                self._send(200, data, ct, cache_control=cache)
             except Exception as e:  # noqa: BLE001
                 self._err(e)
 
@@ -340,12 +785,16 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    here = Path(__file__).resolve().parent
+    load_dotenv(here / ".env")
+    load_dotenv(Path.cwd() / ".env")
+
     base = env("FS25_BASE_URL", "http://192.168.1.115:8080")
     code = env("FS25_API_CODE")
     if not code:
-        raise SystemExit("FS25_API_CODE is required (Web API security code)")
-    listen = env("LISTEN_ADDR", ":8080") or ":8080"
-    web_root = Path(env("WEB_ROOT", "web") or "web")
+        raise SystemExit("FS25_API_CODE is required (set it in .env or the environment)")
+    listen = env("LISTEN_ADDR", "0.0.0.0:8080") or "0.0.0.0:8080"
+    web_root = Path(env("WEB_ROOT", str(here / "web")) or str(here / "web"))
     ttl = parse_ttl(env("CACHE_TTL", "60s") or "60s")
 
     host, _, port_s = listen.rpartition(":")

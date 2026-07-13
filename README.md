@@ -40,10 +40,11 @@ Python 3.11+ (stdlib only — no pip packages required):
 cp .env.example .env
 # edit FS25_API_CODE
 
-set -a && source .env && set +a
 python3 server.py
 # open http://localhost:8080
 ```
+
+`server.py` loads `.env` automatically (no shell `export`/`source` needed).
 
 ## Docker
 
