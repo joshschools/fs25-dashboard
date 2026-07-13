@@ -254,7 +254,22 @@ function farmlandWithField() {
   return (state.farmlands || []).map((fl) => ({
     ...fl,
     fieldId: fieldIds.has(fl.id) ? fl.id : null,
-    searchText: `${fl.name || ""} ${fl.id} ${fl.fieldId ?? ""} ${fl.isOwned ? "owned" : "sale for sale"}`.toLowerCase(),
+    searchText: [
+      fl.name,
+      fl.id,
+      fl.fieldId,
+      fl.isOwned ? "owned" : "sale for sale",
+      fl.crop,
+      fl.cropLabel,
+      fl.plannedCrop,
+      fl.plannedCropLabel,
+      fl.groundType,
+      fl.groundLabel,
+      fl.readyToHarvest ? "ready harvest" : "",
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase(),
   }));
 }
 
@@ -271,6 +286,14 @@ function filteredFarmlands() {
     if (sort === "price") return (b.price || 0) - (a.price || 0);
     if (sort === "status") {
       return Number(b.isOwned) - Number(a.isOwned) || String(a.name).localeCompare(String(b.name));
+    }
+    if (sort === "crop") {
+      return (a.cropLabel || a.crop || "").localeCompare(b.cropLabel || b.crop || "")
+        || String(a.name).localeCompare(String(b.name), undefined, { numeric: true });
+    }
+    if (sort === "ready") {
+      return Number(!!b.readyToHarvest) - Number(!!a.readyToHarvest)
+        || String(a.name).localeCompare(String(b.name), undefined, { numeric: true });
     }
     return String(a.name).localeCompare(String(b.name), undefined, { numeric: true });
   });
@@ -298,7 +321,35 @@ function fieldMarkerSize(areaHa, maxArea) {
 function farmlandTitle(fl) {
   const area = Number.isFinite(fl.areaHa) ? `${fl.areaHa.toFixed(2)} ha` : "—";
   const status = fl.isOwned ? `Farm ${fl.owner}` : money(fl.price);
-  return `Parcel ${fl.name} · ${area} · ${status}`;
+  const crop = fl.cropLabel || fl.crop || (fl.readyToHarvest ? "Ready" : null);
+  return crop
+    ? `Parcel ${fl.name} · ${crop} · ${area} · ${status}`
+    : `Parcel ${fl.name} · ${area} · ${status}`;
+}
+
+function cropCell(fl) {
+  if (fl.cropLabel || fl.crop) {
+    return escapeHtml(fl.cropLabel || fl.crop);
+  }
+  if (fl.plannedCropLabel || fl.plannedCrop) {
+    return `<span class="sub">Planned ${escapeHtml(fl.plannedCropLabel || fl.plannedCrop)}</span>`;
+  }
+  if (fl.groundLabel || fl.groundType) {
+    return `<span class="sub">${escapeHtml(fl.groundLabel || fl.groundType)}</span>`;
+  }
+  return "—";
+}
+
+function growthCell(fl) {
+  const hasEnrichment = state.fieldsSummary?.enrichment;
+  if (!hasEnrichment) return "—";
+  const bits = [];
+  if (Number.isFinite(fl.growthStage) && (fl.crop || fl.growthStage > 0)) {
+    bits.push(`Stage ${fl.growthStage}`);
+  }
+  if (fl.readyToHarvest) bits.push("Ready");
+  else if (fl.groundLabel) bits.push(fl.groundLabel);
+  return bits.length ? escapeHtml(bits.join(" · ")) : "—";
 }
 
 function renderFieldsSummary() {
@@ -306,14 +357,24 @@ function renderFieldsSummary() {
   const root = document.getElementById("fields-stats");
   const lede = document.getElementById("fields-lede");
   if (!root || !s) return;
-  lede.textContent =
-    "Ownership and area from the live stats feed — crop type and growth need a server-side mod.";
+  const enrich = s.enrichment;
+  if (enrich) {
+    lede.textContent =
+      `Crop/growth from ${enrich.source || "enrichment"} · ${enrich.readyToHarvest || 0} ready to harvest`
+      + (enrich.path ? ` · snapshot file may lag until the next autosave` : "");
+  } else {
+    lede.textContent =
+      "Ownership and area from the live stats feed — set FS25_FIELDS_ENRICH for crop/growth.";
+  }
   const rows = [
     ["Owned land", `${s.ownedFarmlands} / ${s.farmlandCount}`],
     ["Owned area", `${Number(s.ownedAreaHa || 0).toFixed(2)} ha`],
     ["Owned value", money(s.ownedValue)],
     ["Still for sale", `${Number(s.unownedAreaHa || 0).toFixed(2)} ha`],
   ];
+  if (enrich) {
+    rows.push(["Ready to harvest", String(enrich.readyToHarvest || 0)]);
+  }
   root.innerHTML = rows
     .map(([k, v]) => `<div><dt>${k}</dt><dd>${escapeHtml(String(v))}</dd></div>`)
     .join("");
@@ -356,9 +417,12 @@ function renderFields() {
       const coords = hasPosition(fl)
         ? `<span class="coord-cell">${fmtCoord(fl.x)}, ${fmtCoord(fl.z)}</span>`
         : `<span class="coord-cell missing">—</span>`;
-      return `<tr class="${selected.trim()}" data-id="${escapeHtml(String(fl.id))}" tabindex="0">
+      const readyCls = fl.readyToHarvest ? " is-ready" : "";
+      return `<tr class="${selected.trim()}${readyCls}" data-id="${escapeHtml(String(fl.id))}" tabindex="0">
         <td><strong>${escapeHtml(String(fl.name))}</strong></td>
         <td>${fl.fieldId != null ? escapeHtml(String(fl.fieldId)) : "—"}</td>
+        <td>${cropCell(fl)}</td>
+        <td>${growthCell(fl)}</td>
         <td>${Number.isFinite(fl.areaHa) ? `${fl.areaHa.toFixed(2)} ha` : "—"}</td>
         <td>${status}</td>
         <td>${priceCell}</td>
@@ -453,8 +517,9 @@ function renderMapMarkers() {
           const ownership = fl.isOwned ? "owned" : "sale";
           const dimmed = matchedFarmlands.has(fl.id) ? "" : " is-dimmed";
           const selected = fl.id === state.selectedFarmlandId ? " is-selected" : "";
+          const ready = fl.readyToHarvest ? " is-ready" : "";
           const size = fieldMarkerSize(fl.areaHa, maxArea);
-          return `<button type="button" class="map-marker is-field${dimmed}${selected}"
+          return `<button type="button" class="map-marker is-field${dimmed}${selected}${ready}"
             data-id="${escapeHtml(String(fl.id))}"
             data-ownership="${ownership}"
             style="left:${left.toFixed(3)}%;top:${top.toFixed(3)}%;--marker-size:${size}px"
@@ -595,9 +660,15 @@ function bindMapInteractions() {
         const detail = fl.isOwned
           ? `Owned · farm ${escapeHtml(String(fl.owner))}`
           : `For sale · ${escapeHtml(money(fl.price))}`;
+        const cropLine = fl.cropLabel || fl.crop
+          ? `${escapeHtml(fl.cropLabel || fl.crop)}${fl.readyToHarvest ? " · ready" : fl.growthStage != null ? ` · stage ${escapeHtml(String(fl.growthStage))}` : ""}`
+          : fl.groundLabel
+            ? escapeHtml(fl.groundLabel)
+            : null;
         tooltip.hidden = false;
         tooltip.innerHTML = `<strong>Parcel ${escapeHtml(String(fl.name))}</strong>
           <p class="sub">${escapeHtml(area)}</p>
+          ${cropLine ? `<p class="sub">${cropLine}</p>` : ""}
           <p class="sub">${detail}</p>`;
       } else {
         const v = state.vehicles.find((item) => item.id === btn.dataset.id);

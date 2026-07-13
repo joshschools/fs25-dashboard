@@ -29,6 +29,8 @@ Env vars (see `.env.example`):
 
 - `FS25_BASE_URL` — e.g. `http://192.168.1.115:8080`
 - `FS25_API_CODE` — Web API security code from server Miscellaneous settings (**secret**)
+- `FS25_FIELDS_ENRICH` — optional path to savegame `fields.xml` or a mod `fields.json`
+  (crop / growth / harvest-ready merge into `/api/fields`; omit to keep Phase 1 ownership-only)
 - `CACHE_TTL` — default `60s`
 - `LISTEN_ADDR` — default `:8080`
 
@@ -58,13 +60,15 @@ docker compose up --build
 
 The container must be able to reach the FS host on the LAN (`192.168.1.x`). If bridge networking cannot, use `network_mode: host` or run on a host already on that network.
 
+To enable crop enrichment in Docker, mount the dedi savegame (or modSettings export) read-only and set `FS25_FIELDS_ENRICH` to the file inside the container, e.g. `/data/savegame1/fields.xml`.
+
 ## API (JSON, no secrets)
 
 | Path | Source feed |
 |------|-------------|
 | `GET /api/health` | liveness |
 | `GET /api/stats` | `/feed/dedicated-server-stats.xml` |
-| `GET /api/fields` | same stats feed — `Farmlands` + `Fields` (ownership, area, price) |
+| `GET /api/fields` | stats feed `Farmlands`/`Fields`, optionally enriched from `FS25_FIELDS_ENRICH` |
 | `GET /api/career` | savegame `careerSavegame` |
 | `GET /api/vehicles` | savegame `vehicles` |
 | `GET /api/economy` | savegame `economy` |

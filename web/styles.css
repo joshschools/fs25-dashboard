@@ -264,6 +264,17 @@ h3 { font-size: 1.7rem; color: var(--cream); }
   margin: calc(var(--marker-size, 12px) / -2) 0 0 calc(var(--marker-size, 12px) / -2);
 }
 
+.map-marker.is-field.is-ready {
+  box-shadow:
+    0 0 0 1px rgba(243, 234, 210, 0.35),
+    0 0 0 3px rgba(154, 210, 106, 0.55);
+}
+
+#field-rows tr.is-ready td:nth-child(4) {
+  color: var(--up);
+  font-weight: 600;
+}
+
 .map-marker.is-dimmed {
   opacity: 0.22;
   transform: scale(0.75);
