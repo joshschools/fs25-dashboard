@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>CornHub — FS25 Dashboard</title>
+  <title>FS25 Dashboard</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Source+Sans+3:wght@400;600;700&display=swap" rel="stylesheet" />
@@ -13,7 +13,7 @@
   <div class="grain" aria-hidden="true"></div>
   <header class="top">
     <div class="brand">
-      <p class="brand-mark">CornHub</p>
+      <p class="brand-mark">FS25 Dashboard</p>
       <p class="brand-sub">Farming Simulator 25 · live server</p>
     </div>
     <nav class="nav" aria-label="Sections">
@@ -144,6 +144,13 @@
             <option value="z">Map Z</option>
           </select>
         </label>
+        <label class="field field-check" id="vehicle-unknown-wrap" hidden>
+          <span>Filter</span>
+          <span class="check-row">
+            <input id="vehicle-unknown-only" type="checkbox" />
+            Unknown types only
+          </span>
+        </label>
       </div>
       <figure class="map-wrap map-wrap--vehicles">
         <div class="map-stage" data-map-stage data-map-source="vehicles">
@@ -238,6 +245,47 @@
   <footer class="foot">
     <p>API security code stays on the server. Feeds refresh about every minute.</p>
   </footer>
+
+  <dialog class="submit-dialog" id="submit-dialog">
+    <form id="submit-form" method="dialog">
+      <header class="submit-head">
+        <h2 id="submit-title">Suggest classification</h2>
+        <button type="button" class="ghost icon-btn" data-close-submit aria-label="Close">×</button>
+      </header>
+      <p class="lede" id="submit-context"></p>
+      <input type="text" name="website" id="submit-website" class="submit-honeypot" tabindex="-1" autocomplete="off" aria-hidden="true" />
+      <label class="field">
+        <span>Suggested type</span>
+        <select id="submit-kind" name="suggestedKind">
+          <option value="">— pick one —</option>
+        </select>
+      </label>
+      <label class="field" id="submit-title-field" hidden>
+        <span>Suggested display title</span>
+        <input id="submit-suggested-title" type="text" maxlength="300" autocomplete="off" />
+      </label>
+      <label class="field" id="submit-name-field" hidden>
+        <span>Suggested name (optional)</span>
+        <input id="submit-suggested-name" type="text" maxlength="200" autocomplete="off" />
+      </label>
+      <label class="field" id="submit-brand-field" hidden>
+        <span>Suggested brand (optional)</span>
+        <input id="submit-suggested-brand" type="text" maxlength="200" autocomplete="off" />
+      </label>
+      <label class="field grow">
+        <span>Note (optional if type is set)</span>
+        <textarea id="submit-note" rows="3" maxlength="2000" placeholder="What is this equipment? Link to mod page, etc."></textarea>
+      </label>
+      <p class="submit-status" id="submit-status" hidden></p>
+      <div class="submit-actions">
+        <button type="button" class="ghost" data-close-submit>Cancel</button>
+        <button type="submit" id="submit-send">Send suggestion</button>
+      </div>
+    </form>
+  </dialog>
+
+  <p class="toast" id="toast" hidden role="status"></p>
+
   <script src="/app.js" type="module"></script>
 </body>
 </html>

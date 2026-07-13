@@ -9,3 +9,5 @@ dist/
 /tmp/
 __pycache__/
 *.py[cod]
+data/submissions.jsonl
+data/asset_hints.json
