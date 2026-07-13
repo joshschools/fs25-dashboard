@@ -13,6 +13,9 @@ const state = {
   fields: [],
   fieldsSummary: null,
   economy: null,
+  sales: [],
+  salesKinds: [],
+  salesSource: null,
   mods: [],
   selectedId: null,
   selectedFarmlandId: null,
@@ -335,7 +338,7 @@ navLinks.forEach((link) => {
 function syncPanelFromHash() {
   const name = (location.hash || "#overview").slice(1);
   showPanel(
-    ["overview", "fields", "vehicles", "economy", "mods"].includes(name) ? name : "overview",
+    ["overview", "fields", "vehicles", "sales", "economy", "mods"].includes(name) ? name : "overview",
   );
 }
 
@@ -933,6 +936,117 @@ function renderVehicles() {
     .join("");
 }
 
+function salesKindLabel(kind) {
+  const hit = state.salesKinds.find((k) => k.id === kind);
+  if (hit?.label) return hit.label;
+  return kindLabel(kind);
+}
+
+function filteredSales() {
+  const q = document.getElementById("sales-search")?.value.trim().toLowerCase() || "";
+  const kind = document.getElementById("sales-kind")?.value || "all";
+  const filter = document.getElementById("sales-filter")?.value || "all";
+  const sort = document.getElementById("sales-sort")?.value || "price";
+  let list = state.sales.slice();
+
+  if (q) list = list.filter((s) => (s.searchText || "").includes(q));
+  if (kind !== "all") list = list.filter((s) => s.kind === kind);
+  if (filter === "generated") list = list.filter((s) => s.isGenerated);
+  if (filter === "player") list = list.filter((s) => !s.isGenerated);
+
+  list.sort((a, b) => {
+    if (sort === "price") return (b.price || 0) - (a.price || 0);
+    if (sort === "time") return (a.timeLeft || 0) - (b.timeLeft || 0);
+    if (sort === "hours") return (b.operatingHours || 0) - (a.operatingHours || 0);
+    if (sort === "wear") return (a.wear || 0) - (b.wear || 0);
+    if (sort === "age") return (b.ageDays || 0) - (a.ageDays || 0);
+    return (a.name || "").localeCompare(b.name || "");
+  });
+  return list;
+}
+
+function renderSalesControls() {
+  const select = document.getElementById("sales-kind");
+  if (!select) return;
+  const kinds = state.salesKinds.length
+    ? state.salesKinds
+    : [...new Set(state.sales.map((s) => s.kind).filter(Boolean))].map((id) => ({
+        id,
+        label: kindLabel(id),
+      }));
+  const key = kinds.map((k) => k.id).join("\0");
+  if (select.dataset.kindKey !== key) {
+    const current = select.value || "all";
+    select.innerHTML =
+      `<option value="all">All</option>` +
+      kinds
+        .map(
+          (k) =>
+            `<option value="${escapeHtml(k.id)}">${escapeHtml(k.label || kindLabel(k.id))}</option>`,
+        )
+        .join("");
+    select.dataset.kindKey = key;
+    select.value = kinds.some((k) => k.id === current) ? current : "all";
+  }
+}
+
+function renderSales() {
+  const note = document.getElementById("sales-note");
+  const countEl = document.getElementById("sales-count");
+  const tbody = document.getElementById("sales-rows");
+  const empty = document.getElementById("sales-empty");
+  if (!tbody) return;
+
+  if (!state.salesSource) {
+    if (note) {
+      note.textContent =
+        "Set FS25_SALES_FILE to your savegame sales.xml to show dealer listings.";
+    }
+    if (countEl) countEl.textContent = "Sales feed disabled";
+    if (empty) {
+      empty.hidden = false;
+      empty.textContent = "Sales feed not configured.";
+    }
+    tbody.innerHTML = "";
+    return;
+  }
+
+  const list = filteredSales();
+  if (note) {
+    note.textContent = `${state.sales.length} listing${state.sales.length === 1 ? "" : "s"} from savegame sales.xml`;
+  }
+  if (countEl) {
+    countEl.textContent = `${list.length} shown · ${state.sales.length} total`;
+  }
+  if (empty) {
+    empty.hidden = list.length > 0;
+    empty.textContent = "No listings match that filter.";
+  }
+
+  tbody.innerHTML = list
+    .map((s) => {
+      const wear =
+        [s.damage != null && s.damage > 0 ? `Dmg ${pct(s.damage)}` : null, s.wear != null ? `Wear ${pct(s.wear)}` : null]
+          .filter(Boolean)
+          .join(" · ") || "—";
+      const listingClass = s.isGenerated ? "tag-dealer" : "tag-player";
+      return `<tr data-id="${escapeHtml(s.id)}">
+        <td>
+          <strong>${escapeHtml(s.name)}</strong>
+          <div class="sub">${escapeHtml(s.brand || "—")}</div>
+        </td>
+        <td>${escapeHtml(s.kindLabel || salesKindLabel(s.kind))}</td>
+        <td>${money(s.price)}</td>
+        <td>${Math.round(s.ageDays || 0)} d</td>
+        <td>${hours(s.operatingHours)}</td>
+        <td>${wear}</td>
+        <td>${s.timeLeft ?? "—"} d</td>
+        <td><span class="${listingClass}">${escapeHtml(s.saleTypeLabel || (s.isGenerated ? "Dealer" : "Player sale"))}</span></td>
+      </tr>`;
+    })
+    .join("");
+}
+
 function currentPeriodId() {
   const saved = localStorage.getItem(PERIOD_KEY);
   const periods = state.economy?.periods || [];
@@ -1146,6 +1260,10 @@ function bindFilters() {
     renderFieldLegend();
   };
   const rerenderEconomy = () => renderEconomy();
+  const rerenderSales = () => {
+    renderSalesControls();
+    renderSales();
+  };
   const rerenderMods = () => renderMods();
 
   document.getElementById("vehicle-search").addEventListener("input", rerenderVehicles);
@@ -1154,6 +1272,11 @@ function bindFilters() {
   });
   document.getElementById("vehicle-sort").addEventListener("change", rerenderVehicles);
   document.getElementById("vehicle-unknown-only")?.addEventListener("change", rerenderVehicles);
+
+  document.getElementById("sales-search")?.addEventListener("input", rerenderSales);
+  document.getElementById("sales-kind")?.addEventListener("change", rerenderSales);
+  document.getElementById("sales-filter")?.addEventListener("change", rerenderSales);
+  document.getElementById("sales-sort")?.addEventListener("change", rerenderSales);
 
   document.getElementById("vehicle-rows").addEventListener("click", (e) => {
     const suggest = e.target.closest("[data-suggest-vehicle]");
@@ -1318,8 +1441,9 @@ async function refresh() {
       getJSON("/api/vehicles"),
       getJSON("/api/economy"),
       getJSON("/api/fields"),
+      getJSON("/api/sales"),
     ]);
-    const labels = ["stats", "career", "vehicles", "economy", "fields"];
+    const labels = ["stats", "career", "vehicles", "economy", "fields", "sales"];
     const failed = [];
     results.forEach((r, i) => {
       if (r.status === "rejected") failed.push(labels[i]);
@@ -1342,6 +1466,11 @@ async function refresh() {
       state.fields = results[4].value.fields || [];
       state.fieldsSummary = results[4].value.summary || null;
     }
+    if (results[5].status === "fulfilled") {
+      state.sales = results[5].value.items || [];
+      state.salesKinds = results[5].value.kinds || [];
+      state.salesSource = results[5].value.source || null;
+    }
 
     if (state.selectedId && !state.vehicles.some((v) => v.id === state.selectedId)) {
       state.selectedId = null;
@@ -1359,6 +1488,8 @@ async function refresh() {
     renderFieldsSummary();
     renderFieldLegend();
     renderFields();
+    renderSalesControls();
+    renderSales();
     renderMapMarkers();
     renderMapDetail();
     renderEconomy();

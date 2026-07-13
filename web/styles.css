@@ -731,6 +731,26 @@ th {
   border: 1px solid color-mix(in srgb, var(--gold) 45%, transparent);
 }
 
+.tag-dealer,
+.tag-player {
+  display: inline-block;
+  padding: 0.15rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+
+.tag-dealer {
+  color: #8ec8ff;
+  border: 1px solid color-mix(in srgb, #4a90d9 45%, transparent);
+}
+
+.tag-player {
+  color: #c8e6a0;
+  border: 1px solid color-mix(in srgb, #7cb342 45%, transparent);
+}
+
 .link-btn {
   display: inline-block;
   margin-top: 0.25rem;

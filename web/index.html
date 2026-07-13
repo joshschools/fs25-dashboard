@@ -20,6 +20,7 @@
       <a href="#overview" class="is-active" data-panel="overview">Overview</a>
       <a href="#fields" data-panel="fields">Fields</a>
       <a href="#vehicles" data-panel="vehicles">Vehicles</a>
+      <a href="#sales" data-panel="sales">Sales</a>
       <a href="#economy" data-panel="economy">Crops &amp; prices</a>
       <a href="#mods" data-panel="mods">Mods</a>
     </nav>
@@ -183,6 +184,63 @@
         </table>
       </div>
       <p id="vehicle-empty" class="empty" hidden>No vehicles match that filter.</p>
+    </section>
+
+    <section id="sales" class="panel" data-panel-section="sales" hidden>
+      <header class="section-head">
+        <h2>Sales</h2>
+        <p id="sales-note" class="lede">Dealer and player listings from savegame sales.xml.</p>
+      </header>
+      <div class="toolbar">
+        <label class="field grow">
+          <span>Search</span>
+          <input id="sales-search" type="search" placeholder="Name, brand, type…" autocomplete="off" />
+        </label>
+        <label class="field">
+          <span>Type</span>
+          <select id="sales-kind">
+            <option value="all">All</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Listing</span>
+          <select id="sales-filter">
+            <option value="all">All</option>
+            <option value="generated">Dealer only</option>
+            <option value="player">Player sales only</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Sort</span>
+          <select id="sales-sort">
+            <option value="price">Price</option>
+            <option value="time">Time left</option>
+            <option value="name">Name</option>
+            <option value="hours">Hours</option>
+            <option value="wear">Wear</option>
+            <option value="age">Age</option>
+          </select>
+        </label>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Type</th>
+              <th>Price</th>
+              <th>Age</th>
+              <th>Hours</th>
+              <th>Wear</th>
+              <th>Time left</th>
+              <th>Listing</th>
+            </tr>
+          </thead>
+          <tbody id="sales-rows"></tbody>
+        </table>
+      </div>
+      <p id="sales-count" class="hint">—</p>
+      <p id="sales-empty" class="empty" hidden>No listings match that filter.</p>
     </section>
 
     <section id="economy" class="panel" data-panel-section="economy" hidden>

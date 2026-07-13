@@ -2,7 +2,7 @@
 
 Public-facing [Farming Simulator 25](https://www.farming-simulator.com/) dedicated-server dashboard.
 
-Proxies and caches the official Web API so the security `code` never reaches the browser, then serves a small UI: players, money, map overlays, fields, vehicles, crop prices, and mods.
+Proxies and caches the official Web API so the security `code` never reaches the browser, then serves a small UI: players, money, map overlays, fields, vehicles, dealer sales, crop prices, and mods.
 
 ## Install
 
@@ -41,6 +41,20 @@ environment:
 
 Or set `FS25_FIELDS_ENRICH` to a mod-written `fields.json` (FarmMonitor-compatible). Omit entirely for ownership-only fields.
 
+### Optional: dealer sales on the Sales panel
+
+Mount read-only access to the dedi savegame and point at `sales.xml`:
+
+```yaml
+# docker-compose.yml (add under dashboard:)
+volumes:
+  - /path/to/dedi/savegame1:/data:ro
+environment:
+  FS25_SALES_FILE: /data/sales.xml
+```
+
+Omit `FS25_SALES_FILE` to hide sales data (the panel explains that the feed is disabled).
+
 ## Configuration
 
 | Variable | Required | Default | Purpose |
@@ -54,6 +68,7 @@ Or set `FS25_FIELDS_ENRICH` to a mod-written `fields.json` (FarmMonitor-compatib
 | `MAP_INSET` | no | `0.25` | Map JPEG border fraction per side; tune if markers are offset |
 | `MAP_FLIP_Z` | no | `false` | Set `true` if map markers appear mirrored N/S |
 | `FS25_FIELDS_ENRICH` | no | — | Path to `fields.xml` or `fields.json` for crop enrichment |
+| `FS25_SALES_FILE` | no | — | Path to savegame `sales.xml` for dealer/player listings |
 | `ASSET_HINTS_FILE` | no | — | JSON stem→kind overrides applied at startup |
 | `SUBMISSIONS_FILE` | no | — | Enable “Suggest type” UI; append suggestions to this JSONL file |
 | `SUBMISSIONS_ADMIN_TOKEN` | no | — | Required to list submissions via `GET /api/submissions?token=…` |
@@ -81,6 +96,7 @@ Promote approved vehicle stems into `ASSET_HINTS_FILE` (copy from `data/asset_hi
 | `GET /api/fields` | stats feed farmlands/fields, optional crop enrichment |
 | `GET /api/career` | savegame `careerSavegame` |
 | `GET /api/vehicles` | savegame `vehicles` |
+| `GET /api/sales` | savegame `sales.xml` (when `FS25_SALES_FILE` is set) |
 | `GET /api/economy` | savegame `economy` |
 | `GET /api/map.jpg` | `/feed/dedicated-server-stats-map.jpg` |
 | `POST /api/submissions` | user classification suggestions (when enabled) |
@@ -91,6 +107,7 @@ Promote approved vehicle stems into `ASSET_HINTS_FILE` (copy from `data/asset_hi
 - **Vehicle types** use filename heuristics (path keywords + a small hint table). Unknown or mod equipment falls back to generic labels (`mod`, `vehicle`, `other`) with humanized names — nothing breaks, but classification may be coarse on heavily modded farms.
 - **Economy panel** shows seasonal price curves; the Web API does not expose the current in-game period — pick it manually in the UI.
 - **Field crop data** without `FS25_FIELDS_ENRICH` is ownership/area only; growth state requires savegame or mod export access.
+- **Sales panel** requires read access to savegame `sales.xml` via `FS25_SALES_FILE`; the Web API does not expose dealer listings.
 
 ## Security
 
