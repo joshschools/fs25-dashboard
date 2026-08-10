@@ -27,6 +27,8 @@ docker compose up --build  # → http://localhost:8090
 
 The dashboard must reach the FS host on `FS25_BASE_URL` (same LAN, VPN, or `network_mode: host` in Docker if bridge networking cannot).
 
+For public HTTPS, use Cloudflare Tunnel to expose only the localhost dashboard. See [DEPLOY.md](DEPLOY.md) for the `fs25.schools.ltd` setup; never expose the raw Web API or `FS25_API_CODE`.
+
 ### Optional: crop data on the Fields panel
 
 Mount read-only access to the dedi savegame and point at `fields.xml`:

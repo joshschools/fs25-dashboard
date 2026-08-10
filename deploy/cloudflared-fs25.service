@@ -1,0 +1,18 @@
+[Unit]
+Description=Cloudflare Tunnel for fs25.schools.ltd
+After=network-online.target fs25-dashboard.service
+Wants=network-online.target fs25-dashboard.service
+
+[Service]
+Type=simple
+# Prefer token-based (dashboard-managed) tunnels in production:
+#   Environment=TUNNEL_TOKEN=...
+#   ExecStart=/usr/bin/cloudflared tunnel --no-autoupdate run
+# Locally-managed (uses ~/.cloudflared/config.yml):
+ExecStart=/usr/bin/cloudflared tunnel --no-autoupdate run
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target
