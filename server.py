@@ -16,12 +16,19 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode
 from urllib.request import Request, urlopen
 
 log = logging.getLogger("fs25-dashboard")
 
 MAX_UPSTREAM_BYTES = 10 * 1024 * 1024
+MAX_SUBMISSION_BYTES = 16 * 1024
+
+# Classifier fell back to these — good candidates for user submissions.
+GENERIC_KINDS = frozenset({"other", "mod", "vehicle", "object"})
+
+# User-provided stem → kind overrides (from ASSET_HINTS_FILE); checked before built-in hints.
+_USER_STEM_HINTS: dict[str, str] = {}
 
 
 def load_dotenv(path: Path) -> None:
@@ -44,6 +51,21 @@ def env(name: str, default: str | None = None) -> str | None:
     if v is None or v == "":
         return default
     return v
+
+
+def parse_bool(raw: str | None) -> bool:
+    return (raw or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def parse_inset(raw: str | None, default: float = 0.25) -> float:
+    """Map-image border fraction per side. Clamped so the playable span stays > 0."""
+    try:
+        value = float((raw or "").strip())
+    except ValueError:
+        return default
+    if not math.isfinite(value):
+        return default
+    return min(max(value, 0.0), 0.45)
 
 
 def parse_ttl(raw: str) -> float:
@@ -448,6 +470,8 @@ def classify_asset_kind(filename: str, fill_type: str = "") -> str:
     if is_placeable and fill in {"fertilizer", "herbicide", "lime", "seeds", "seed"}:
         return "seed" if fill.startswith("seed") else fill
 
+    if stem in _USER_STEM_HINTS:
+        return _USER_STEM_HINTS[stem]
     if stem in _KIND_STEM_HINTS:
         return _KIND_STEM_HINTS[stem]
 
@@ -574,6 +598,232 @@ def parse_stats(data: bytes) -> dict[str, Any]:
     }
 
 
+def parse_fields(data: bytes) -> dict[str, Any]:
+    """Farmlands + Fields from dedicated-server-stats.xml (ownership/area only)."""
+    root = ET.fromstring(data)
+
+    farmlands: list[dict[str, Any]] = []
+    by_id: dict[int, dict[str, Any]] = {}
+    farmlands_el = root.find("Farmlands")
+    for fl in farmlands_el.findall("Farmland") if farmlands_el is not None else []:
+        fid = _i(fl.get("id"))
+        owner = _i(fl.get("owner"))
+        area_ha = round(_f(fl.get("area")), 2)
+        price = round(_f(fl.get("price")))
+        name = fl.get("name") or str(fid)
+        item: dict[str, Any] = {
+            "id": fid,
+            "name": name,
+            "owner": owner,
+            "isOwned": owner != 0,
+            "areaHa": area_ha,
+            "price": price,
+            "x": round(_f(fl.get("x"))),
+            "z": round(_f(fl.get("z"))),
+        }
+        farmlands.append(item)
+        by_id[fid] = item
+
+    fields: list[dict[str, Any]] = []
+    fields_el = root.find("Fields")
+    for field in fields_el.findall("Field") if fields_el is not None else []:
+        fid = _i(field.get("id"))
+        item = {
+            "id": fid,
+            "x": round(_f(field.get("x"))),
+            "z": round(_f(field.get("z"))),
+            "isOwned": (field.get("isOwned") or "").lower() == "true",
+        }
+        match = by_id.get(fid)
+        if match is not None:
+            item["areaHa"] = match["areaHa"]
+        fields.append(item)
+
+    owned = [f for f in farmlands if f["isOwned"]]
+    unowned = [f for f in farmlands if not f["isOwned"]]
+    return {
+        "farmlands": farmlands,
+        "fields": fields,
+        "summary": {
+            "farmlandCount": len(farmlands),
+            "ownedFarmlands": len(owned),
+            "ownedAreaHa": round(sum(f["areaHa"] for f in owned), 2),
+            "ownedValue": round(sum(f["price"] for f in owned)),
+            "unownedAreaHa": round(sum(f["areaHa"] for f in unowned), 2),
+            "fieldCount": len(fields),
+            "ownedFields": sum(1 for f in fields if f["isOwned"]),
+            "enrichment": None,
+        },
+    }
+
+
+def _strip_bom(data: bytes) -> bytes:
+    if data.startswith(b"\xef\xbb\xbf"):
+        return data[3:]
+    return data
+
+
+def _crop_token(raw: str | None) -> str | None:
+    value = (raw or "").strip()
+    if not value:
+        return None
+    upper = value.upper()
+    if upper in {"UNKNOWN", "NONE", "FALLOW", "0"}:
+        return None
+    return upper
+
+
+def _enrichment_from_parts(
+    *,
+    crop: str | None,
+    planned: str | None,
+    growth_stage: int,
+    ground_type: str | None,
+    ready: bool | None,
+    weed_state: int | None = None,
+) -> dict[str, Any]:
+    ground = (ground_type or "").strip().upper() or None
+    if ready is None:
+        ready = bool(ground and "HARVEST_READY" in ground)
+    item: dict[str, Any] = {
+        "crop": crop,
+        "cropLabel": humanize_id(crop) if crop else None,
+        "plannedCrop": planned,
+        "plannedCropLabel": humanize_id(planned) if planned else None,
+        "growthStage": growth_stage,
+        "groundType": ground,
+        "groundLabel": humanize_id(ground) if ground else None,
+        "readyToHarvest": bool(ready),
+    }
+    if weed_state is not None:
+        item["weedState"] = weed_state
+    return item
+
+
+def parse_fields_enrichment_xml(data: bytes) -> dict[int, dict[str, Any]]:
+    """Savegame fields.xml — crop/growth snapshot written on autosave."""
+    root = ET.fromstring(_strip_bom(data))
+    out: dict[int, dict[str, Any]] = {}
+    for field in root.findall("field"):
+        fid = _i(field.get("id"))
+        if fid <= 0:
+            continue
+        crop = _crop_token(field.get("fruitType"))
+        planned = _crop_token(field.get("plannedFruit"))
+        out[fid] = _enrichment_from_parts(
+            crop=crop,
+            planned=planned,
+            growth_stage=_i(field.get("growthState")),
+            ground_type=field.get("groundType"),
+            ready=None,
+            weed_state=_i(field.get("weedState")),
+        )
+    return out
+
+
+def parse_fields_enrichment_json(data: bytes) -> dict[int, dict[str, Any]]:
+    """Optional mod export (FarmMonitor-style fields.json or our shape)."""
+    payload = json.loads(_strip_bom(data).decode("utf-8"))
+    rows: list[Any]
+    if isinstance(payload, list):
+        rows = payload
+    elif isinstance(payload, dict):
+        candidates = payload.get("fields")
+        if not isinstance(candidates, list):
+            candidates = payload.get("data")
+        rows = candidates if isinstance(candidates, list) else []
+    else:
+        rows = []
+
+    out: dict[int, dict[str, Any]] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        fid = _i(str(row.get("id") if row.get("id") is not None else row.get("farmlandId") or 0))
+        if fid <= 0:
+            continue
+        crop = _crop_token(
+            str(row.get("crop") or row.get("fruitType") or row.get("fruit") or "")
+        )
+        planned = _crop_token(str(row.get("plannedCrop") or row.get("plannedFruit") or ""))
+        ready_raw = row.get("readyToHarvest", row.get("harvestReady"))
+        ready: bool | None
+        if isinstance(ready_raw, bool):
+            ready = ready_raw
+        elif ready_raw is None:
+            ready = None
+        else:
+            ready = str(ready_raw).strip().lower() in {"1", "true", "yes"}
+        out[fid] = _enrichment_from_parts(
+            crop=crop,
+            planned=planned,
+            growth_stage=_i(str(row.get("growthStage") if row.get("growthStage") is not None else 0)),
+            ground_type=str(row.get("groundType") or "") or None,
+            ready=ready,
+            weed_state=_i(str(row["weedState"])) if row.get("weedState") is not None else None,
+        )
+    return out
+
+
+def load_field_enrichment(path: Path) -> tuple[dict[int, dict[str, Any]], str] | None:
+    """Load optional crop enrichment from a filesystem path. Returns None if unset/missing."""
+    if not path.is_file():
+        return None
+    data = path.read_bytes()
+    suffix = path.suffix.lower()
+    if suffix == ".json":
+        return parse_fields_enrichment_json(data), "json"
+    if suffix in {".xml", ""}:
+        return parse_fields_enrichment_xml(data), "xml"
+    # sniff
+    stripped = _strip_bom(data).lstrip()
+    if stripped.startswith(b"{") or stripped.startswith(b"["):
+        return parse_fields_enrichment_json(data), "json"
+    return parse_fields_enrichment_xml(data), "xml"
+
+
+def merge_field_enrichment(
+    payload: dict[str, Any],
+    enrichment: dict[int, dict[str, Any]] | None,
+    *,
+    source: str | None = None,
+    path: str | None = None,
+) -> dict[str, Any]:
+    """Attach optional crop/growth fields; Phase 1 shape unchanged when enrichment is absent."""
+    summary = dict(payload.get("summary") or {})
+    if not enrichment:
+        summary["enrichment"] = None
+        payload["summary"] = summary
+        return payload
+
+    enriched = 0
+    ready = 0
+    for field in payload.get("fields") or []:
+        hit = enrichment.get(_i(str(field.get("id"))))
+        if not hit:
+            continue
+        field.update(hit)
+        enriched += 1
+        if hit.get("readyToHarvest"):
+            ready += 1
+
+    # Table UI is farmland-centric; copy the same optional keys when ids align.
+    for fl in payload.get("farmlands") or []:
+        hit = enrichment.get(_i(str(fl.get("id"))))
+        if hit:
+            fl.update(hit)
+
+    summary["enrichment"] = {
+        "source": source,
+        "path": path,
+        "fieldCount": len(enrichment),
+        "enrichedFields": enriched,
+        "readyToHarvest": ready,
+    }
+    payload["summary"] = summary
+    return payload
+
+
 def parse_career(data: bytes) -> dict[str, Any]:
     root = ET.fromstring(data)
     settings = root.find("settings")
@@ -595,6 +845,165 @@ def parse_career(data: bytes) -> dict[str, Any]:
         "growthMode": _i(settings.findtext("growthMode") if settings is not None else None),
         "currentDay": _i(environment.findtext("currentDay") if environment is not None else None),
     }
+
+
+def load_asset_hints(path: Path | None) -> dict[str, str]:
+    """Load optional stem→kind overrides from JSON: {\"stems\": {\"puma\": \"tractor\"}}."""
+    if path is None or not path.is_file():
+        return {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as e:
+        log.warning("asset hints %s: %s", path, e)
+        return {}
+    stems = payload.get("stems") if isinstance(payload, dict) else None
+    if not isinstance(stems, dict):
+        return {}
+    valid = set(KIND_LABELS)
+    out: dict[str, str] = {}
+    for raw_key, raw_kind in stems.items():
+        key = str(raw_key).strip().lower()
+        kind = str(raw_kind).strip().lower()
+        if key and kind in valid:
+            out[key] = kind
+    return out
+
+
+def apply_user_stem_hints(hints: dict[str, str]) -> None:
+    _USER_STEM_HINTS.clear()
+    _USER_STEM_HINTS.update(hints)
+
+
+def annotate_vehicles(vehicles: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    for v in vehicles:
+        v["needsReview"] = v.get("kind") in GENERIC_KINDS
+    return vehicles
+
+
+class SubmissionsStore:
+    """Append-only JSONL store for classification suggestions."""
+
+    def __init__(
+        self,
+        path: Path,
+        *,
+        admin_token: str | None = None,
+        max_per_hour: int = 30,
+    ) -> None:
+        self.path = path
+        self.admin_token = admin_token
+        self.max_per_hour = max(1, max_per_hour)
+        self._lock = threading.Lock()
+        self._recent: dict[str, list[float]] = {}
+
+    @property
+    def enabled(self) -> bool:
+        return True
+
+    def _rate_ok(self, ip: str) -> bool:
+        now = time.monotonic()
+        window = 3600.0
+        with self._lock:
+            times = [t for t in self._recent.get(ip, []) if now - t < window]
+            if len(times) >= self.max_per_hour:
+                self._recent[ip] = times
+                return False
+            times.append(now)
+            self._recent[ip] = times
+        return True
+
+    def append(self, record: dict[str, Any], remote: str) -> None:
+        if not self._rate_ok(remote):
+            raise ValueError("rate limit exceeded — try again later")
+        record = dict(record)
+        record["submittedAt"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        record["remoteAddr"] = remote
+        line = json.dumps(record, allow_nan=False) + "\n"
+        with self._lock:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with self.path.open("a", encoding="utf-8") as fh:
+                fh.write(line)
+
+    def list_records(self, token: str | None) -> list[dict[str, Any]]:
+        if self.admin_token and token != self.admin_token:
+            raise PermissionError("invalid admin token")
+        if not self.path.is_file():
+            return []
+        out: list[dict[str, Any]] = []
+        for raw in self.path.read_text(encoding="utf-8").splitlines():
+            line = raw.strip()
+            if not line:
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(row, dict):
+                out.append(row)
+        return out
+
+
+def _clean_str(value: Any, *, max_len: int = 500) -> str:
+    return str(value or "").strip()[:max_len]
+
+
+def validate_submission(body: Any) -> dict[str, Any]:
+    if not isinstance(body, dict):
+        raise ValueError("body must be a JSON object")
+    # Honeypot for bots — must stay empty.
+    if _clean_str(body.get("website")):
+        raise ValueError("invalid submission")
+
+    kind = _clean_str(body.get("type")).lower()
+    if kind not in {"vehicle", "mod"}:
+        raise ValueError("type must be vehicle or mod")
+
+    suggested = _clean_str(body.get("suggestedKind")).lower()
+    note = _clean_str(body.get("note"), max_len=2000)
+    if suggested and suggested not in KIND_LABELS:
+        raise ValueError("suggestedKind is not a recognized equipment type")
+    if not suggested and not note:
+        raise ValueError("pick a suggested type or add a note")
+
+    record: dict[str, Any] = {
+        "type": kind,
+        "suggestedKind": suggested or None,
+        "note": note or None,
+    }
+
+    if kind == "vehicle":
+        record.update(
+            {
+                "itemId": _clean_str(body.get("itemId"), max_len=120),
+                "filename": _clean_str(body.get("filename"), max_len=400),
+                "name": _clean_str(body.get("name"), max_len=200),
+                "brand": _clean_str(body.get("brand"), max_len=200),
+                "currentKind": _clean_str(body.get("currentKind"), max_len=40),
+            }
+        )
+        suggested_name = _clean_str(body.get("suggestedName"), max_len=200)
+        suggested_brand = _clean_str(body.get("suggestedBrand"), max_len=200)
+        if suggested_name:
+            record["suggestedName"] = suggested_name
+        if suggested_brand:
+            record["suggestedBrand"] = suggested_brand
+        if not record["filename"] and not record["itemId"]:
+            raise ValueError("vehicle submission needs filename or itemId")
+    else:
+        record.update(
+            {
+                "modName": _clean_str(body.get("modName") or body.get("name"), max_len=200),
+                "title": _clean_str(body.get("title"), max_len=300),
+                "author": _clean_str(body.get("author"), max_len=200),
+            }
+        )
+        suggested_title = _clean_str(body.get("suggestedTitle"), max_len=300)
+        if suggested_title:
+            record["suggestedTitle"] = suggested_title
+        if not record["modName"]:
+            raise ValueError("mod submission needs modName")
+
+    return record
 
 
 def parse_vehicles(data: bytes) -> list[dict[str, Any]]:
@@ -656,6 +1065,43 @@ def parse_vehicles(data: bytes) -> list[dict[str, Any]]:
     return out
 
 
+def parse_sales(data: bytes) -> list[dict[str, Any]]:
+    root = ET.fromstring(data)
+    out: list[dict[str, Any]] = []
+    for item in root.findall("item"):
+        filename = item.get("xmlFilename") or ""
+        meta = vehicle_meta(filename)
+        is_generated = parse_bool(item.get("isGenerated"))
+        out.append(
+            {
+                "id": f"idx-{len(out)}",
+                "name": meta["name"],
+                "brand": meta["brand"],
+                "kind": meta["kind"],
+                "kindLabel": meta["kindLabel"],
+                "xmlFilename": filename,
+                "price": _f(item.get("price")),
+                "ageDays": _f(item.get("age")),
+                "operatingHours": _f(item.get("operatingTime")) / 3600.0,
+                "wear": _f(item.get("wear")),
+                "damage": _f(item.get("damage")),
+                "timeLeft": int(_f(item.get("timeLeft"))),
+                "isGenerated": is_generated,
+                "saleType": "generated" if is_generated else "player",
+                "saleTypeLabel": "Dealer" if is_generated else "Player sale",
+                "searchText": " ".join(
+                    x
+                    for x in [
+                        meta["searchText"],
+                        "dealer" if is_generated else "player sale",
+                    ]
+                    if x
+                ).lower(),
+            }
+        )
+    return out
+
+
 def parse_economy(data: bytes) -> dict[str, Any]:
     root = ET.fromstring(data)
     fill_types = []
@@ -713,10 +1159,38 @@ def parse_economy(data: bytes) -> dict[str, Any]:
 
 
 class App:
-    def __init__(self, client: FS25Client, cache: Cache, web_root: Path) -> None:
+    def __init__(
+        self,
+        client: FS25Client,
+        cache: Cache,
+        web_root: Path,
+        fields_enrich_path: Path | None = None,
+        sales_path: Path | None = None,
+        ui: dict[str, Any] | None = None,
+        submissions: SubmissionsStore | None = None,
+    ) -> None:
         self.client = client
         self.cache = cache
         self.web_root = web_root.resolve()
+        self.fields_enrich_path = fields_enrich_path
+        self.sales_path = sales_path
+        self.ui = ui or {}
+        self.submissions = submissions
+
+    def stats_payload(self) -> dict[str, Any]:
+        payload = parse_stats(self.cached("stats", self.client.stats))
+        payload["ui"] = self.ui
+        return payload
+
+    def vehicles_payload(self) -> dict[str, Any]:
+        vehicles = annotate_vehicles(parse_vehicles(self.client.savegame("vehicles")[0]))
+        present = {v["kind"] for v in vehicles}
+        kinds = [
+            {"id": kid, "label": label}
+            for kid, label in KIND_LABELS.items()
+            if kid in present
+        ]
+        return {"vehicles": vehicles, "count": len(vehicles), "kinds": kinds}
 
     def cached(self, key: str, fetch: Callable[[], tuple[bytes, str]]) -> bytes:
         data, _ct = self.cache.get_or_load(key, fetch)
@@ -733,11 +1207,56 @@ class App:
         body, _ct = self.cache.get_or_load(f"json:{key}", load)
         return body
 
+    def fields_payload(self) -> dict[str, Any]:
+        payload = parse_fields(self.cached("stats", self.client.stats))
+        enrich_path = self.fields_enrich_path
+        if enrich_path is None:
+            return merge_field_enrichment(payload, None)
+        try:
+            loaded = load_field_enrichment(enrich_path)
+        except Exception:  # noqa: BLE001
+            log.exception("fields enrichment failed for %s", enrich_path)
+            return merge_field_enrichment(payload, None)
+        if loaded is None:
+            return merge_field_enrichment(payload, None)
+        enrichment, source = loaded
+        return merge_field_enrichment(
+            payload,
+            enrichment,
+            source=source,
+            path=str(enrich_path),
+        )
+
+    def sales_payload(self) -> dict[str, Any]:
+        sales_path = self.sales_path
+        if sales_path is None:
+            return {"items": [], "count": 0, "source": None}
+        try:
+            items = parse_sales(sales_path.read_bytes())
+        except Exception:  # noqa: BLE001
+            log.exception("sales load failed for %s", sales_path)
+            return {"items": [], "count": 0, "source": str(sales_path), "error": "load failed"}
+        present = {item["kind"] for item in items}
+        kinds = [
+            {"id": kid, "label": label}
+            for kid, label in KIND_LABELS.items()
+            if kid in present
+        ]
+        return {
+            "items": items,
+            "count": len(items),
+            "source": str(sales_path),
+            "kinds": kinds,
+        }
+
 
 def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
-        timeout = 15
+        # Keep-alive from cloudflared / browsers idles between polls; a short
+        # socket timeout produces spurious "Request timed out" and can strand
+        # in-flight JSON refreshes so the Fields panel never fills.
+        timeout = None
         server_version = "fs25-dashboard/0.1"
         sys_version = ""
 
@@ -788,9 +1307,61 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
             self._head_only = True
             self.do_GET()
 
+        def _read_json_body(self) -> Any:
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            if length <= 0:
+                raise ValueError("empty body")
+            if length > MAX_SUBMISSION_BYTES:
+                raise ValueError("payload too large")
+            raw = self.rfile.read(length)
+            return json.loads(raw.decode("utf-8"))
+
+        def _query_token(self) -> str | None:
+            qs = self.path.split("?", 1)
+            if len(qs) < 2:
+                return None
+            params = parse_qs(qs[1], keep_blank_values=True)
+            tok = params.get("token", [None])[0]
+            return tok.strip() if tok else None
+
+        def do_POST(self) -> None:  # noqa: N802
+            path = self.path.split("?", 1)[0]
+            try:
+                if path != "/api/submissions":
+                    self._json(404, {"error": "not found"})
+                    return
+                store = app.submissions
+                if store is None:
+                    self._json(503, {"error": "submissions disabled"})
+                    return
+                body = self._read_json_body()
+                record = validate_submission(body)
+                store.append(record, self.client_address[0])
+                self._json(201, {"ok": True})
+            except ValueError as e:
+                self._json(400, {"error": str(e)})
+            except (BrokenPipeError, ConnectionResetError):
+                self.close_connection = True
+            except json.JSONDecodeError:
+                self._json(400, {"error": "invalid JSON"})
+            except Exception as e:  # noqa: BLE001
+                self._err(e)
+
         def do_GET(self) -> None:  # noqa: N802
             path = self.path.split("?", 1)[0]
             try:
+                if path == "/api/submissions":
+                    store = app.submissions
+                    if store is None:
+                        self._json(503, {"error": "submissions disabled"})
+                        return
+                    try:
+                        rows = store.list_records(self._query_token())
+                    except PermissionError:
+                        self._json(403, {"error": "forbidden"})
+                        return
+                    self._json(200, {"submissions": rows, "count": len(rows)})
+                    return
                 if path == "/api/health":
                     self._json(
                         200,
@@ -802,12 +1373,10 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                     )
                     return
                 if path == "/api/stats":
-                    self._json_bytes(
-                        app.cached_json(
-                            "stats",
-                            lambda: parse_stats(app.client.stats()[0]),
-                        )
-                    )
+                    self._json_bytes(app.cached_json("stats", app.stats_payload))
+                    return
+                if path == "/api/fields":
+                    self._json_bytes(app.cached_json("fields", app.fields_payload))
                     return
                 if path == "/api/career":
                     self._json_bytes(
@@ -818,18 +1387,10 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                     )
                     return
                 if path == "/api/vehicles":
-
-                    def vehicles_payload() -> dict[str, Any]:
-                        vehicles = parse_vehicles(app.client.savegame("vehicles")[0])
-                        present = {v["kind"] for v in vehicles}
-                        kinds = [
-                            {"id": kid, "label": label}
-                            for kid, label in KIND_LABELS.items()
-                            if kid in present
-                        ]
-                        return {"vehicles": vehicles, "count": len(vehicles), "kinds": kinds}
-
-                    self._json_bytes(app.cached_json("vehicles", vehicles_payload))
+                    self._json_bytes(app.cached_json("vehicles", app.vehicles_payload))
+                    return
+                if path == "/api/sales":
+                    self._json_bytes(app.cached_json("sales", app.sales_payload))
                     return
                 if path == "/api/economy":
                     self._json_bytes(
@@ -880,13 +1441,43 @@ def main() -> None:
     load_dotenv(here / ".env")
     load_dotenv(Path.cwd() / ".env")
 
-    base = env("FS25_BASE_URL", "http://192.168.1.115:8080")
+    base = env("FS25_BASE_URL")
+    if not base:
+        raise SystemExit(
+            "FS25_BASE_URL is required (your FS25 dedicated server, e.g. http://192.168.1.50:8080)"
+        )
     code = env("FS25_API_CODE")
     if not code:
         raise SystemExit("FS25_API_CODE is required (set it in .env or the environment)")
     listen = env("LISTEN_ADDR", "0.0.0.0:8080") or "0.0.0.0:8080"
     web_root = Path(env("WEB_ROOT", str(here / "web")) or str(here / "web"))
     ttl = parse_ttl(env("CACHE_TTL", "60s") or "60s")
+    enrich_raw = env("FS25_FIELDS_ENRICH")
+    enrich_path = Path(enrich_raw).expanduser() if enrich_raw else None
+    sales_raw = env("FS25_SALES_FILE")
+    sales_path = Path(sales_raw).expanduser() if sales_raw else None
+
+    hints_raw = env("ASSET_HINTS_FILE")
+    hints_path = Path(hints_raw).expanduser() if hints_raw else None
+    apply_user_stem_hints(load_asset_hints(hints_path))
+
+    submissions: SubmissionsStore | None = None
+    submissions_raw = env("SUBMISSIONS_FILE")
+    if submissions_raw:
+        submissions = SubmissionsStore(
+            Path(submissions_raw).expanduser(),
+            admin_token=env("SUBMISSIONS_ADMIN_TOKEN"),
+        )
+
+    # UI config forwarded to the frontend via /api/stats.
+    ui = {
+        "title": env("DASHBOARD_TITLE", "FS25 Dashboard"),
+        "currency": (env("CURRENCY", "USD") or "USD").upper(),
+        "mapInset": parse_inset(env("MAP_INSET")),
+        "mapFlipZ": parse_bool(env("MAP_FLIP_Z")),
+        "submissionsEnabled": submissions is not None,
+        "kindOptions": [{"id": k, "label": v} for k, v in KIND_LABELS.items()],
+    }
 
     host, _, port_s = listen.rpartition(":")
     host = host.strip() or "0.0.0.0"
@@ -895,9 +1486,27 @@ def main() -> None:
         host = "0.0.0.0"
     port = int(port_s)
 
-    app = App(FS25Client(base, code), Cache(ttl), web_root)
+    app = App(
+        FS25Client(base, code),
+        Cache(ttl),
+        web_root,
+        fields_enrich_path=enrich_path,
+        sales_path=sales_path,
+        ui=ui,
+        submissions=submissions,
+    )
     httpd = ThreadingHTTPServer((host, port), make_handler(app))
-    log.info("listening on %s:%s (proxying %s, cache=%ss)", host, port, base, ttl)
+    log.info(
+        "listening on %s:%s (proxying %s, cache=%ss, fields_enrich=%s, sales=%s, submissions=%s, asset_hints=%s)",
+        host,
+        port,
+        base,
+        ttl,
+        enrich_path or "off",
+        sales_path or "off",
+        submissions.path if submissions else "off",
+        hints_path or "off",
+    )
     httpd.serve_forever()
 
 

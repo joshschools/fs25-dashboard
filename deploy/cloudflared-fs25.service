@@ -1,8 +1,7 @@
 [Unit]
 Description=Cloudflare Tunnel for fs25.schools.ltd
 After=network-online.target fs25-dashboard.service
-Wants=network-online.target
-Requires=fs25-dashboard.service
+Wants=network-online.target fs25-dashboard.service
 
 [Service]
 Type=simple

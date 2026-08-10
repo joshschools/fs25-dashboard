@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>CornHub — FS25 Dashboard</title>
+  <title>FS25 Dashboard</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Source+Sans+3:wght@400;600;700&display=swap" rel="stylesheet" />
@@ -13,12 +13,14 @@
   <div class="grain" aria-hidden="true"></div>
   <header class="top">
     <div class="brand">
-      <p class="brand-mark">CornHub</p>
+      <p class="brand-mark">FS25 Dashboard</p>
       <p class="brand-sub">Farming Simulator 25 · live server</p>
     </div>
     <nav class="nav" aria-label="Sections">
       <a href="#overview" class="is-active" data-panel="overview">Overview</a>
+      <a href="#fields" data-panel="fields">Fields</a>
       <a href="#vehicles" data-panel="vehicles">Vehicles</a>
+      <a href="#sales" data-panel="sales">Sales</a>
       <a href="#economy" data-panel="economy">Crops &amp; prices</a>
       <a href="#mods" data-panel="mods">Mods</a>
     </nav>
@@ -34,7 +36,7 @@
           <dl class="stats" id="overview-stats"></dl>
         </div>
         <figure class="map-wrap">
-          <div class="map-stage" data-map-stage>
+          <div class="map-stage" data-map-stage data-map-source="vehicles">
             <div class="map-layer">
               <img class="map-image" src="/api/map.jpg" alt="Live server map overview" width="512" height="512" />
             </div>
@@ -45,10 +47,75 @@
             <figcaption>Live map · equipment overlay</figcaption>
             <p class="map-coords" data-map-coords>Hover map for world X / Z</p>
           </div>
-          <div class="map-legend" data-map-legend role="group" aria-label="Filter map by type"></div>
-          <aside class="map-detail" id="map-detail" hidden></aside>
+        <div class="map-legend" data-map-legend data-legend-kind="vehicles" role="group" aria-label="Filter map by type"></div>
+        <aside class="map-detail" id="map-detail" hidden></aside>
         </figure>
       </div>
+    </section>
+
+    <section id="fields" class="panel" data-panel-section="fields" hidden>
+      <header class="section-head">
+        <h2>Fields</h2>
+        <p id="fields-lede" class="lede">Land ownership from the live stats feed.</p>
+      </header>
+      <dl class="stats" id="fields-stats"></dl>
+      <figure class="map-wrap map-wrap--fields">
+        <div class="map-stage" data-map-stage data-map-source="farmlands">
+          <div class="map-layer">
+            <img class="map-image" src="/api/map.jpg" alt="Farmland parcels on live map" width="512" height="512" />
+          </div>
+          <div class="map-markers" data-map-markers></div>
+          <div class="map-tooltip" data-map-tooltip hidden></div>
+        </div>
+        <div class="map-meta">
+          <figcaption>Farmland parcels · colored by ownership</figcaption>
+          <p class="map-coords" data-map-coords>Hover map for world X / Z</p>
+        </div>
+        <div class="map-legend" data-map-legend data-legend-kind="farmlands" role="group" aria-label="Filter map by ownership"></div>
+      </figure>
+      <div class="toolbar">
+        <label class="field grow">
+          <span>Search</span>
+          <input id="field-search" type="search" placeholder="Name or field id…" autocomplete="off" />
+        </label>
+        <label class="field">
+          <span>Status</span>
+          <select id="field-status">
+            <option value="all">All</option>
+            <option value="owned">Owned</option>
+            <option value="sale">For sale</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Sort</span>
+          <select id="field-sort">
+            <option value="name">Name</option>
+            <option value="area">Area</option>
+            <option value="price">Price</option>
+            <option value="status">Status</option>
+            <option value="crop">Crop</option>
+            <option value="ready">Ready to harvest</option>
+          </select>
+        </label>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Field</th>
+              <th>Crop</th>
+              <th>Growth</th>
+              <th>Area</th>
+              <th>Status</th>
+              <th>Price</th>
+              <th>Coords</th>
+            </tr>
+          </thead>
+          <tbody id="field-rows"></tbody>
+        </table>
+      </div>
+      <p id="field-empty" class="empty" hidden>No parcels match that filter.</p>
     </section>
 
     <section id="vehicles" class="panel" data-panel-section="vehicles" hidden>
@@ -78,9 +145,16 @@
             <option value="z">Map Z</option>
           </select>
         </label>
+        <label class="field field-check" id="vehicle-unknown-wrap" hidden>
+          <span>Filter</span>
+          <span class="check-row">
+            <input id="vehicle-unknown-only" type="checkbox" />
+            Unknown types only
+          </span>
+        </label>
       </div>
       <figure class="map-wrap map-wrap--vehicles">
-        <div class="map-stage" data-map-stage>
+        <div class="map-stage" data-map-stage data-map-source="vehicles">
           <div class="map-layer">
             <img class="map-image" src="/api/map.jpg" alt="Equipment positions on live map" width="512" height="512" />
           </div>
@@ -91,7 +165,7 @@
           <figcaption>Same filters highlight markers below</figcaption>
           <p class="map-coords" data-map-coords>Hover map for world X / Z</p>
         </div>
-        <div class="map-legend" data-map-legend role="group" aria-label="Filter map by type"></div>
+        <div class="map-legend" data-map-legend data-legend-kind="vehicles" role="group" aria-label="Filter map by type"></div>
       </figure>
       <div class="table-wrap">
         <table>
@@ -110,6 +184,63 @@
         </table>
       </div>
       <p id="vehicle-empty" class="empty" hidden>No vehicles match that filter.</p>
+    </section>
+
+    <section id="sales" class="panel" data-panel-section="sales" hidden>
+      <header class="section-head">
+        <h2>Sales</h2>
+        <p id="sales-note" class="lede">Dealer and player listings from savegame sales.xml.</p>
+      </header>
+      <div class="toolbar">
+        <label class="field grow">
+          <span>Search</span>
+          <input id="sales-search" type="search" placeholder="Name, brand, type…" autocomplete="off" />
+        </label>
+        <label class="field">
+          <span>Type</span>
+          <select id="sales-kind">
+            <option value="all">All</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Listing</span>
+          <select id="sales-filter">
+            <option value="all">All</option>
+            <option value="generated">Dealer only</option>
+            <option value="player">Player sales only</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Sort</span>
+          <select id="sales-sort">
+            <option value="price">Price</option>
+            <option value="time">Time left</option>
+            <option value="name">Name</option>
+            <option value="hours">Hours</option>
+            <option value="wear">Wear</option>
+            <option value="age">Age</option>
+          </select>
+        </label>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Type</th>
+              <th>Price</th>
+              <th>Age</th>
+              <th>Hours</th>
+              <th>Wear</th>
+              <th>Time left</th>
+              <th>Listing</th>
+            </tr>
+          </thead>
+          <tbody id="sales-rows"></tbody>
+        </table>
+      </div>
+      <p id="sales-count" class="hint">—</p>
+      <p id="sales-empty" class="empty" hidden>No listings match that filter.</p>
     </section>
 
     <section id="economy" class="panel" data-panel-section="economy" hidden>
@@ -172,6 +303,47 @@
   <footer class="foot">
     <p>API security code stays on the server. Feeds refresh about every minute.</p>
   </footer>
+
+  <dialog class="submit-dialog" id="submit-dialog">
+    <form id="submit-form" method="dialog">
+      <header class="submit-head">
+        <h2 id="submit-title">Suggest classification</h2>
+        <button type="button" class="ghost icon-btn" data-close-submit aria-label="Close">×</button>
+      </header>
+      <p class="lede" id="submit-context"></p>
+      <input type="text" name="website" id="submit-website" class="submit-honeypot" tabindex="-1" autocomplete="off" aria-hidden="true" />
+      <label class="field">
+        <span>Suggested type</span>
+        <select id="submit-kind" name="suggestedKind">
+          <option value="">— pick one —</option>
+        </select>
+      </label>
+      <label class="field" id="submit-title-field" hidden>
+        <span>Suggested display title</span>
+        <input id="submit-suggested-title" type="text" maxlength="300" autocomplete="off" />
+      </label>
+      <label class="field" id="submit-name-field" hidden>
+        <span>Suggested name (optional)</span>
+        <input id="submit-suggested-name" type="text" maxlength="200" autocomplete="off" />
+      </label>
+      <label class="field" id="submit-brand-field" hidden>
+        <span>Suggested brand (optional)</span>
+        <input id="submit-suggested-brand" type="text" maxlength="200" autocomplete="off" />
+      </label>
+      <label class="field grow">
+        <span>Note (optional if type is set)</span>
+        <textarea id="submit-note" rows="3" maxlength="2000" placeholder="What is this equipment? Link to mod page, etc."></textarea>
+      </label>
+      <p class="submit-status" id="submit-status" hidden></p>
+      <div class="submit-actions">
+        <button type="button" class="ghost" data-close-submit>Cancel</button>
+        <button type="submit" id="submit-send">Send suggestion</button>
+      </div>
+    </form>
+  </dialog>
+
+  <p class="toast" id="toast" hidden role="status"></p>
+
   <script src="/app.js" type="module"></script>
 </body>
 </html>

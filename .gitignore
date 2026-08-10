@@ -9,8 +9,10 @@ dist/
 /tmp/
 __pycache__/
 *.py[cod]
-
 # Cloudflare Tunnel secrets (never commit)
 .cloudflared/
 **/credentials.json
 *.cfargotunnel.com
+
+data/submissions.jsonl
+data/asset_hints.json

@@ -54,8 +54,9 @@ Dashboard SSL mode on Cloudflare: **Full** is fine (origin is HTTP on localhost 
 cd ~/Projects/fs25-dashboard
 git pull
 systemctl --user restart fs25-dashboard.service
-# tunnel rarely needs restart unless cloudflared/config changed:
-systemctl --user restart cloudflared-fs25.service
+# The tunnel stays running while the dashboard restarts. Restart it only when
+# cloudflared or its config changed:
+# systemctl --user restart cloudflared-fs25.service
 
 systemctl --user status fs25-dashboard.service cloudflared-fs25.service
 journalctl --user -u fs25-dashboard.service -u cloudflared-fs25.service -f
